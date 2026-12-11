@@ -1,0 +1,2731 @@
+// ==================== STATE & STORAGE ====================
+const STORAGE_USERS_KEY = 'sql_practice_lab_users_v1';
+const STORAGE_ACTIVE_USER_KEY = 'sql_practice_lab_active_user_v1';
+const STORAGE_SESSION_KEY = 'sql_practice_lab_session_v1';
+const STORAGE_THEME_KEY = 'sql_practice_lab_theme_v1';
+
+const DEFAULT_PROGRESS = () => ({
+  completedTopics: [],
+  bookmarkedTopics: [],
+  bookmarkedQuestions: [],
+  questionResults: {}, // qId -> { status: 'correct'|'partial'|'incorrect', score, maxMarks, attempts, lastSql, updatedAt }
+  challengeTasks: {},  // "chId:taskId" -> { passed: true, sql }
+  challengeInsights: {}, // chId -> text
+  assessments: [],     // { id, category, date, score, maxMarks, pct, correct, total, timeSec, topicBreakdown, skillLabel }
+  activities: [],      // { type, label, detail, time }
+  sessions: 1,
+  streakDays: 1,
+  lastActiveDate: new Date().toISOString().slice(0, 10),
+  secondsSpent: 0,
+  theme: 'dark',
+  defaultDialect: 'sqlite'
+});
+
+let SQL_ENGINE = null;
+let SQL_READY = false;
+let ACTIVE_DBS = {}; // dbId -> sql.js Database instance
+let CURRENT_PAGE = 'dashboard';
+let CURRENT_USER = null;
+let USERS = {};
+let STATE = DEFAULT_PROGRESS();
+let IS_AUTHENTICATED = false;
+let SERVER_API_AVAILABLE = false;
+let SERVER_SIGNUPS_CACHE = [];
+
+// View-specific UI state
+let LEARN_SELECTED_ID = CURRICULUM[0].id;
+let LEARN_SEARCH = '';
+let LEARN_FILTER = 'all'; // all | pptx | supp
+let LEARN_LEVEL_FILTER = 'all'; // all | 1 | 2 | 3 | 4 | 5
+let LEARN_EXPAND_ALL = true;
+let PG_DB = 'shop_db';
+let PG_DIALECT = 'sqlite';
+let PG_PREVIEW_TABLE = null;
+let PRAC_FILTERS = { level: 'all', topic: 'all', domain: 'all', status: 'all', search: '' };
+let ACTIVE_QUESTION_ID = null;
+let ACTIVE_LEVEL = 1;
+let EXP_DB = 'shop_db';
+let EXP_DIALECT = 'sqlite';
+let EXP_TABLE = null;
+let ACTIVE_DOMAIN_DB = 'ecommerce_db';
+let ACTIVE_CHALLENGE_ID = CHALLENGES[0].id;
+let ACTIVE_CHALLENGE_TASK_ID = CHALLENGES[0].tasks[0].id;
+let INTERVIEW_FAQ_LEVEL = 'All';
+let ASSESS_SESSION = null; // { category, questions, idx, answers: {}, startTime, timerInt, durationSec }
+let CHARTS = {};
+
+// Safe storage helpers
+function safeGet(k, fallback = null) {
+  try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
+}
+function safeSet(k, v) {
+  try { localStorage.setItem(k, JSON.stringify(v)); } catch {}
+}
+
+function loadUserStore() {
+  USERS = safeGet(STORAGE_USERS_KEY, {});
+  const savedTheme = safeGet(STORAGE_THEME_KEY, 'dark');
+  STATE.theme = savedTheme;
+
+  const session = safeGet(STORAGE_SESSION_KEY, null);
+  if (session && session.userId && USERS[session.userId]) {
+    CURRENT_USER = session.userId;
+    IS_AUTHENTICATED = true;
+    activateUserSession(CURRENT_USER);
+  } else {
+    CURRENT_USER = null;
+    IS_AUTHENTICATED = false;
+  }
+}
+
+function activateUserSession(userId) {
+  CURRENT_USER = userId;
+  IS_AUTHENTICATED = true;
+  STATE = Object.assign(DEFAULT_PROGRESS(), USERS[CURRENT_USER].progress || {});
+  const today = new Date().toISOString().slice(0, 10);
+  if (STATE.lastActiveDate !== today) {
+    STATE.sessions = (STATE.sessions || 0) + 1;
+    STATE.streakDays = (STATE.streakDays || 0) + 1;
+    STATE.lastActiveDate = today;
+  }
+  safeSet(STORAGE_SESSION_KEY, { userId: CURRENT_USER, loggedInAt: new Date().toISOString() });
+  saveState();
+}
+
+function saveState() {
+  if (!CURRENT_USER || !USERS[CURRENT_USER]) return;
+  USERS[CURRENT_USER].progress = STATE;
+  safeSet(STORAGE_USERS_KEY, USERS);
+  safeSet(STORAGE_ACTIVE_USER_KEY, CURRENT_USER);
+  safeSet(STORAGE_THEME_KEY, STATE.theme || 'dark');
+}
+
+// ==================== AUTHENTICATION & EXCEL STORAGE ====================
+async function checkServerHealth() {
+  const statusEl = document.getElementById('auth-server-status');
+  try {
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    if (res.ok) {
+      SERVER_API_AVAILABLE = true;
+      if (statusEl) {
+        statusEl.textContent = 'Server Excel Sync Active';
+        statusEl.className = 'text-emerald-400 font-medium';
+      }
+      await refreshServerSignups();
+      return;
+    }
+  } catch {}
+  SERVER_API_AVAILABLE = false;
+  if (statusEl) {
+    statusEl.textContent = 'Browser Excel Download';
+    statusEl.className = 'text-blue-400 font-medium';
+  }
+}
+
+async function refreshServerSignups() {
+  if (!SERVER_API_AVAILABLE) return;
+  try {
+    const res = await fetch('/api/signups', { cache: 'no-store' });
+    const data = await res.json();
+    if (data.ok && Array.isArray(data.signups)) {
+      SERVER_SIGNUPS_CACHE = data.signups;
+    }
+  } catch {}
+}
+
+function switchAuthTab(tab) {
+  clearAuthError();
+  const loginForm = document.getElementById('login-form');
+  const signupForm = document.getElementById('signup-form');
+  const loginTab = document.getElementById('auth-tab-login');
+  const signupTab = document.getElementById('auth-tab-signup');
+  if (!loginForm || !signupForm) return;
+
+  if (tab === 'signup') {
+    loginForm.classList.add('hidden');
+    signupForm.classList.remove('hidden');
+    signupTab.className = 'py-2 rounded-lg text-xs font-semibold transition bg-blue-600 text-white';
+    loginTab.className = 'py-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white';
+  } else {
+    signupForm.classList.add('hidden');
+    loginForm.classList.remove('hidden');
+    loginTab.className = 'py-2 rounded-lg text-xs font-semibold transition bg-blue-600 text-white';
+    signupTab.className = 'py-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white';
+  }
+}
+
+function togglePasswordVis(inputId) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const isPw = inp.type === 'password';
+  inp.type = isPw ? 'text' : 'password';
+  const btn = inp.nextElementSibling;
+  if (btn) btn.textContent = isPw ? 'Hide' : 'Show';
+}
+
+function showAuthError(msg) {
+  const el = document.getElementById('auth-error');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove('hidden');
+}
+
+function clearAuthError() {
+  const el = document.getElementById('auth-error');
+  if (el) { el.textContent = ''; el.classList.add('hidden'); }
+}
+
+function fallbackHash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return 'h_' + (h >>> 0).toString(16);
+}
+
+async function hashPasswordClient(pw) {
+  try {
+    if (window.crypto && window.crypto.subtle) {
+      const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(pw));
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch {}
+  return fallbackHash(pw);
+}
+
+function exportUsersToBrowserExcel(filename = 'signups.xlsx') {
+  const rows = Object.values(USERS)
+    .filter(u => u.id !== 'student_default')
+    .map(u => ({
+      'User ID': u.id,
+      'Full Name / Username': u.name || '',
+      'Email': u.email || '',
+      'Phone Number': u.phone || '',
+      'Signed Up At': u.createdAt || ''
+    }));
+  const exportRows = rows.length ? rows : [{
+    'User ID': '', 'Full Name / Username': '', 'Email': '', 'Phone Number': '', 'Signed Up At': ''
+  }];
+
+  if (window.XLSX) {
+    const ws = XLSX.utils.json_to_sheet(exportRows);
+    ws['!cols'] = [{ wch: 20 }, { wch: 24 }, { wch: 28 }, { wch: 18 }, { wch: 22 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'SignUps');
+    XLSX.writeFile(wb, filename);
+    return true;
+  }
+
+  // CSV fallback if SheetJS CDN is unavailable offline
+  const headers = ['User ID', 'Full Name / Username', 'Email', 'Phone Number', 'Signed Up At'];
+  const csvLines = [headers.join(',')].concat(
+    exportRows.map(r => headers.map(h => `"${String(r[h] || '').replace(/"/g, '""')}"`).join(','))
+  );
+  downloadFile(filename.replace(/\.xlsx$/i, '.csv'), csvLines.join('\n'), 'text/csv');
+  return false;
+}
+
+function downloadSignupsExcel() {
+  if (SERVER_API_AVAILABLE) {
+    const a = document.createElement('a');
+    a.href = '/api/download-excel';
+    a.download = 'signups.xlsx';
+    a.click();
+    showToast('Downloaded signups.xlsx from server!', 'success');
+  } else {
+    exportUsersToBrowserExcel('signups.xlsx');
+    showToast('Downloaded signups.xlsx!', 'success');
+  }
+}
+
+async function handleSignupSubmit(e) {
+  e.preventDefault();
+  clearAuthError();
+
+  const name = (document.getElementById('signup-name')?.value || '').trim();
+  const email = (document.getElementById('signup-email')?.value || '').trim().toLowerCase();
+  const phone = (document.getElementById('signup-phone')?.value || '').trim();
+  const password = document.getElementById('signup-password')?.value || '';
+
+  if (!name) { showAuthError('Please enter your Username / Full Name.'); return; }
+  if (!email && !phone) {
+    showAuthError('Please enter either an Email Address OR a Phone Number (any one is required).');
+    return;
+  }
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    showAuthError('Please enter a valid Email Address (or leave Email blank if signing up with Phone Number).');
+    return;
+  }
+  if (phone) {
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length < 7 || digits.length > 15) {
+      showAuthError('Please enter a valid Phone Number (7 to 15 digits).');
+      return;
+    }
+  }
+  if (password.length < 4) {
+    showAuthError('Password must be at least 4 characters long.');
+    return;
+  }
+
+  // Check local duplicates
+  const existingLocal = Object.values(USERS).find(u =>
+    (email && u.email && u.email.toLowerCase() === email) ||
+    (phone && u.phone && u.phone === phone)
+  );
+  if (existingLocal) {
+    showAuthError('An account with this Email or Phone Number already exists. Please log in instead.');
+    return;
+  }
+
+  const userId = 'user_' + Date.now();
+  const createdAt = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const pwHash = await hashPasswordClient(password);
+  let savedToServerExcel = false;
+
+  if (SERVER_API_AVAILABLE) {
+    try {
+      const resp = await fetch('/api/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: userId, name, email, phone, password })
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        showAuthError(data.error || 'Could not complete sign up.');
+        return;
+      }
+      savedToServerExcel = true;
+      await refreshServerSignups();
+    } catch {
+      savedToServerExcel = false;
+    }
+  }
+
+  USERS[userId] = {
+    id: userId,
+    name,
+    email,
+    phone,
+    passwordHash: pwHash,
+    createdAt,
+    progress: Object.assign(DEFAULT_PROGRESS(), { theme: STATE.theme || 'dark' })
+  };
+  safeSet(STORAGE_USERS_KEY, USERS);
+
+  if (!savedToServerExcel) {
+    exportUsersToBrowserExcel('signups.xlsx');
+  }
+
+  enterAppForUser(userId);
+  showToast(
+    savedToServerExcel
+      ? `Welcome, ${name}! Sign-up saved to signups.xlsx.`
+      : `Welcome, ${name}! Excel file (signups.xlsx) downloaded.`,
+    'success'
+  );
+}
+
+async function handleLoginSubmit(e) {
+  e.preventDefault();
+  clearAuthError();
+
+  const identifier = (document.getElementById('login-identifier')?.value || '').trim().toLowerCase();
+  const password = document.getElementById('login-password')?.value || '';
+
+  if (!identifier || !password) {
+    showAuthError('Please enter your Email / Phone Number and Password.');
+    return;
+  }
+
+  const pwHash = await hashPasswordClient(password);
+
+  // Check local store first or server API
+  if (SERVER_API_AVAILABLE) {
+    try {
+      const resp = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier, password })
+      });
+      const data = await resp.json();
+      if (resp.ok && data.ok && data.user) {
+        const u = data.user;
+        if (!USERS[u.id]) {
+          USERS[u.id] = {
+            id: u.id,
+            name: u.name,
+            email: u.email || '',
+            phone: u.phone || '',
+            passwordHash: pwHash,
+            createdAt: u.created_at || '',
+            progress: Object.assign(DEFAULT_PROGRESS(), { theme: STATE.theme || 'dark' })
+          };
+          safeSet(STORAGE_USERS_KEY, USERS);
+        }
+        enterAppForUser(u.id);
+        showToast(`Welcome back, ${u.name}!`, 'success');
+        return;
+      } else if (resp.status === 401) {
+        showAuthError(data.error || 'Incorrect password.');
+        return;
+      }
+    } catch {}
+  }
+
+  // Fallback to localStorage users
+  const matched = Object.values(USERS).find(u => {
+    const idMatch =
+      (u.email && u.email.toLowerCase() === identifier) ||
+      (u.phone && u.phone.toLowerCase() === identifier) ||
+      (u.name && u.name.toLowerCase() === identifier);
+    return idMatch;
+  });
+
+  if (!matched) {
+    showAuthError('No account found with that Email, Phone Number, or Username. Please Sign Up first.');
+    return;
+  }
+  if (matched.passwordHash && matched.passwordHash !== pwHash) {
+    showAuthError('Incorrect password. Please try again.');
+    return;
+  }
+
+  enterAppForUser(matched.id);
+  showToast(`Welcome back, ${matched.name}!`, 'success');
+}
+
+function enterAppForUser(userId) {
+  activateUserSession(userId);
+  document.getElementById('auth-screen').classList.add('hidden');
+  document.getElementById('app-shell').classList.remove('hidden');
+  CURRENT_PAGE = 'dashboard';
+  applyTheme();
+  renderSidebar();
+  renderCurrentPage();
+  if (window.lucide) lucide.createIcons();
+}
+
+function logoutUser() {
+  if (ASSESS_SESSION?.timerInt) clearInterval(ASSESS_SESSION.timerInt);
+  ASSESS_SESSION = null;
+  IS_AUTHENTICATED = false;
+  CURRENT_USER = null;
+  try { localStorage.removeItem(STORAGE_SESSION_KEY); } catch {}
+  document.getElementById('app-shell').classList.add('hidden');
+  document.getElementById('auth-screen').classList.remove('hidden');
+  const pwLogin = document.getElementById('login-password');
+  if (pwLogin) pwLogin.value = '';
+  switchAuthTab('login');
+  if (window.lucide) lucide.createIcons();
+  showToast('Logged out safely.', 'info');
+}
+
+function logActivity(type, label, detail) {
+  STATE.activities.unshift({ type, label, detail, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+  if (STATE.activities.length > 30) STATE.activities.pop();
+  saveState();
+}
+
+// ==================== TOAST & MODAL ====================
+function showToast(msg, type = 'info') {
+  const c = document.getElementById('toast-container');
+  const el = document.createElement('div');
+  const colors = {
+    success: 'bg-emerald-600 text-white border-emerald-400/40',
+    error: 'bg-rose-600 text-white border-rose-400/40',
+    warn: 'bg-amber-600 text-white border-amber-400/40',
+    info: 'bg-blue-600 text-white border-blue-400/40'
+  };
+  el.className = `px-4 py-2.5 rounded-lg shadow-xl border text-sm font-medium flex items-center gap-2 transition-all duration-300 ${colors[type] || colors.info}`;
+  el.textContent = msg;
+  c.appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 2800);
+}
+
+function openConfirmModal(title, body, onConfirm) {
+  const m = document.getElementById('confirm-modal');
+  document.getElementById('confirm-title').textContent = title;
+  document.getElementById('confirm-body').textContent = body;
+  m.classList.remove('hidden');
+  m.classList.add('flex');
+  const btn = document.getElementById('confirm-ok-btn');
+  const newBtn = btn.cloneNode(true);
+  btn.parentNode.replaceChild(newBtn, btn);
+  newBtn.addEventListener('click', () => { closeConfirmModal(); onConfirm(); });
+}
+
+function closeConfirmModal() {
+  const m = document.getElementById('confirm-modal');
+  m.classList.add('hidden');
+  m.classList.remove('flex');
+}
+
+function copyText(text, label = 'SQL copied to clipboard') {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => showToast(label, 'success')).catch(() => fallbackCopy(text, label));
+  } else {
+    fallbackCopy(text, label);
+  }
+}
+function fallbackCopy(text, label) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed'; ta.style.left = '-9999px';
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); showToast(label, 'success'); } catch { showToast('Copy failed', 'error'); }
+  ta.remove();
+}
+
+function copyFromAttr(btn) {
+  const raw = btn.getAttribute('data-copy') || '';
+  copyText(raw);
+}
+
+function escapeHtml(s) {
+  if (s === null || s === undefined) return '<span class="italic opacity-50">NULL</span>';
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function escapeAttr(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function highlightSql(sql) {
+  let esc = String(sql).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  esc = esc.replace(/(--[^\n]*)/g, '<span class="sql-cmt">$1</span>');
+  esc = esc.replace(/('(?:[^'\\]|\\.)*')/g, '<span class="sql-str">$1</span>');
+  const kw = /\b(SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|DATABASE|TABLE|ALTER|ADD|MODIFY|RENAME|DROP|COLUMN|USE|SHOW|DESCRIBE|DISTINCT|AS|AND|OR|NOT|IN|BETWEEN|IS|NULL|LIKE|EXISTS|ORDER|BY|ASC|DESC|LIMIT|OFFSET|GROUP|HAVING|INNER|LEFT|RIGHT|FULL|OUTER|CROSS|JOIN|ON|WITH|RECURSIVE|UNION|INTERSECT|EXCEPT|ALL|CASE|WHEN|THEN|ELSE|END|OVER|PARTITION|ROWS|RANGE|UNBOUNDED|PRECEDING|CURRENT|ROW|PRIMARY|KEY|FOREIGN|REFERENCES|EXPLAIN|QUERY|PLAN|INDEX|BEGIN|TRANSACTION|COMMIT|ROLLBACK|VIEW)\b/gi;
+  esc = esc.replace(kw, '<span class="sql-kw">$1</span>');
+  const fn = /\b(COUNT|SUM|AVG|MIN|MAX|ROUND|COALESCE|NULLIF|IFNULL|ISNULL|UPPER|LOWER|TRIM|LENGTH|CHAR_LENGTH|CONCAT|SUBSTR|SUBSTRING|REPLACE|YEAR|MONTH|DAY|DATEDIFF|DATE_FORMAT|STR_TO_DATE|TO_CHAR|CURDATE|NOW|strftime|julianday|RANK|DENSE_RANK|ROW_NUMBER|LAG|LEAD|sqlite_version|VERSION)\b/gi;
+  esc = esc.replace(fn, '<span class="sql-fn">$1</span>');
+  return esc;
+}
+
+function formatSqlBasic(sql) {
+  return sql
+    .replace(/\s+/g, ' ')
+    .replace(/\b(SELECT|FROM|WHERE|INNER JOIN|LEFT JOIN|RIGHT JOIN|JOIN|GROUP BY|HAVING|ORDER BY|LIMIT|UNION ALL|UNION|WITH)\b/gi, '\n$1')
+    .replace(/^\n/, '')
+    .trim();
+}
+
+// ==================== SQL.JS (SQLITE WASM) ENGINE ====================
+async function initSqlEngine() {
+  const badge = document.getElementById('engine-status-badge');
+  try {
+    if (typeof initSqlJs !== 'function') throw new Error('sql.js library did not load');
+    try {
+      SQL_ENGINE = await initSqlJs({
+        locateFile: file => `https://cdn.jsdelivr.net/npm/sql.js@1.11.0/dist/${file}`
+      });
+    } catch (primaryErr) {
+      SQL_ENGINE = await initSqlJs({
+        locateFile: file => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.11.0/${file}`
+      });
+    }
+    SQL_READY = true;
+    badge.onclick = null;
+    badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span><span>SQLite 3 WASM Ready</span>';
+    badge.className = 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+    getOrCreateDb('shop_db');
+    renderCurrentPage();
+  } catch (err) {
+    SQL_READY = false;
+    badge.onclick = () => initSqlEngine();
+    badge.title = 'Click to retry loading SQLite WASM';
+    badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-rose-400"></span><span>SQLite WASM Offline (Retry)</span>';
+    badge.className = 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-rose-500/15 text-rose-400 border border-rose-500/30 cursor-pointer hover:bg-rose-500/25';
+  }
+}
+
+function createFreshDb(dbId) {
+  if (!SQL_READY) throw new Error('SQLite WASM engine is still initializing.');
+  const db = new SQL_ENGINE.Database();
+  db.run('PRAGMA foreign_keys = ON;');
+  db.run(DATABASES[dbId].sql);
+  return db;
+}
+
+function getOrCreateDb(dbId) {
+  if (!ACTIVE_DBS[dbId]) ACTIVE_DBS[dbId] = createFreshDb(dbId);
+  return ACTIVE_DBS[dbId];
+}
+
+function resetDb(dbId) {
+  if (ACTIVE_DBS[dbId]) { try { ACTIVE_DBS[dbId].close(); } catch {} }
+  ACTIVE_DBS[dbId] = createFreshDb(dbId);
+  showToast(`Reset ${DATABASES[dbId].name} to original state`, 'info');
+}
+
+function executeSql(dbId, sql, useFresh = false) {
+  if (!SQL_READY) return { ok: false, error: 'SQLite WASM engine is still loading. Please wait a second and try again.' };
+  const trimmed = (sql || '').trim();
+  if (!trimmed) return { ok: false, error: 'Please enter a SQL query first.' };
+  const t0 = performance.now();
+  let db = null;
+  try {
+    db = useFresh ? createFreshDb(dbId) : getOrCreateDb(dbId);
+    const results = db.exec(trimmed);
+    const ms = (performance.now() - t0).toFixed(2);
+    if (!results || results.length === 0) {
+      return { ok: true, columns: [], rows: [], rowCount: 0, ms, message: 'Statement executed successfully (0 rows returned).' };
+    }
+    const last = results[results.length - 1];
+    return { ok: true, columns: last.columns, rows: last.values, rowCount: last.values.length, ms };
+  } catch (err) {
+    return { ok: false, error: err.message, ms: (performance.now() - t0).toFixed(2) };
+  } finally {
+    if (useFresh && db) { try { db.close(); } catch {} }
+  }
+}
+
+function getDbSchema(dbId) {
+  if (!SQL_READY) return [];
+  const db = getOrCreateDb(dbId);
+  const tablesRes = db.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY rowid;");
+  if (!tablesRes.length) return [];
+  return tablesRes[0].values.map(([name]) => {
+    const info = db.exec(`PRAGMA table_info("${name}");`);
+    const fks = db.exec(`PRAGMA foreign_key_list("${name}");`);
+    const cnt = db.exec(`SELECT COUNT(*) FROM "${name}";`);
+    const fkMap = {};
+    if (fks.length) fks[0].values.forEach(r => { fkMap[r[3]] = `${r[2]}.${r[4]}`; });
+    const cols = info.length ? info[0].values.map(r => ({
+      name: r[1], type: r[2], notNull: r[3] === 1, pk: r[5] > 0, fk: fkMap[r[1]] || null
+    })) : [];
+    return { name, rowCount: cnt.length ? cnt[0].values[0][0] : 0, columns: cols };
+  });
+}
+
+// ==================== AUTOMATIC QUERY EVALUATOR ====================
+function normalizeCell(v) {
+  if (v === null || v === undefined) return '__NULL__';
+  if (typeof v === 'number') return Math.round(v * 100) / 100;
+  const num = Number(v);
+  if (!Number.isNaN(num) && String(v).trim() !== '') return Math.round(num * 100) / 100;
+  return String(v).trim();
+}
+
+function evaluateQuery(question, userSql) {
+  const userRes = executeSql(question.db, userSql, true);
+  if (!userRes.ok) {
+    return { status: 'incorrect', score: 0, maxMarks: question.marks || 10, userRes, feedback: [`SQL Error: ${userRes.error}`] };
+  }
+  const refRes = executeSql(question.db, question.solutionSql, true);
+  if (!refRes.ok) {
+    return { status: 'incorrect', score: 0, maxMarks: question.marks || 10, userRes, feedback: ['Internal reference query error.'] };
+  }
+
+  const maxMarks = question.marks || 10;
+  const feedback = [];
+  let scoreRatio = 0;
+
+  const uCols = userRes.columns.map(c => c.toLowerCase());
+  const rCols = refRes.columns.map(c => c.toLowerCase());
+  const uRows = userRes.rows.map(r => r.map(normalizeCell));
+  const rRows = refRes.rows.map(r => r.map(normalizeCell));
+
+  const exactOrderMatch = JSON.stringify(uRows) === JSON.stringify(rRows);
+  const sortRows = rows => [...rows].map(r => JSON.stringify(r)).sort();
+  const unorderedMatch = JSON.stringify(sortRows(uRows)) === JSON.stringify(sortRows(rRows));
+  const colsExact = JSON.stringify(uCols) === JSON.stringify(rCols);
+  const colCountMatch = uCols.length === rCols.length;
+  const rowCountMatch = uRows.length === rRows.length;
+
+  const upperSql = userSql.toUpperCase();
+  const missingKw = (question.requiredKeywords || []).filter(kw => !upperSql.includes(kw.toUpperCase()));
+
+  if (exactOrderMatch && colsExact) {
+    scoreRatio = missingKw.length === 0 ? 1.0 : 0.85;
+    feedback.push('Exact match on all rows, values, ordering, and column names!');
+    if (missingKw.length) feedback.push(`Note: Expected SQL construct(s): ${missingKw.join(', ')}.`);
+  } else if (!question.orderMatters && unorderedMatch && colsExact) {
+    scoreRatio = missingKw.length === 0 ? 1.0 : 0.85;
+    feedback.push('All rows, values, and columns match the expected result!');
+    if (missingKw.length) feedback.push(`Note: Expected SQL construct(s): ${missingKw.join(', ')}.`);
+  } else if (exactOrderMatch && colCountMatch) {
+    scoreRatio = 0.85;
+    feedback.push('Row values and order are 100% correct!');
+    feedback.push(`Column alias mismatch: expected [${refRes.columns.join(', ')}], got [${userRes.columns.join(', ')}].`);
+  } else if (unorderedMatch && colCountMatch) {
+    scoreRatio = question.orderMatters ? 0.75 : 0.85;
+    feedback.push('All row values match!');
+    if (question.orderMatters) feedback.push('Ordering differs from expected ORDER BY requirement.');
+    if (!colsExact) feedback.push(`Expected column names: [${refRes.columns.join(', ')}].`);
+  } else if (rowCountMatch && colCountMatch) {
+    const refSet = new Set(rRows.map(r => JSON.stringify(r)));
+    const matched = uRows.filter(r => refSet.has(JSON.stringify(r))).length;
+    if (matched > 0) {
+      scoreRatio = Math.max(0.3, (matched / rRows.length) * 0.65);
+      feedback.push(`Partial match: ${matched} of ${rRows.length} rows match the expected output.`);
+    } else {
+      scoreRatio = 0.15;
+      feedback.push(`Row count (${uRows.length}) and column count (${uCols.length}) match, but values differ.`);
+    }
+  } else {
+    feedback.push(`Output mismatch: expected ${rRows.length} row(s) × ${rCols.length} col(s), got ${uRows.length} row(s) × ${uCols.length} col(s).`);
+    if (!colCountMatch) feedback.push(`Expected columns: [${refRes.columns.join(', ')}].`);
+  }
+
+  const score = Math.round(maxMarks * scoreRatio);
+  const status = scoreRatio >= 0.99 ? 'correct' : (scoreRatio >= 0.5 ? 'partial' : 'incorrect');
+  return { status, score, maxMarks, userRes, refRes, feedback };
+}
+
+// ==================== METRICS & ANALYTICS ====================
+function computeMetrics() {
+  const totalTopics = CURRICULUM.length;
+  const completedTopics = STATE.completedTopics.length;
+  const totalQuestions = QUESTIONS.length;
+  const results = Object.values(STATE.questionResults);
+  const attempted = results.length;
+  const correct = results.filter(r => r.status === 'correct').length;
+  const partial = results.filter(r => r.status === 'partial').length;
+  const incorrect = results.filter(r => r.status === 'incorrect').length;
+  const accuracy = attempted > 0 ? Math.round(((correct + partial * 0.5) / attempted) * 100) : 0;
+
+  let skillLevel = 'Beginner – Getting Started';
+  if (attempted >= 3 || STATE.assessments.length > 0) {
+    const avgAssess = STATE.assessments.length ? STATE.assessments.reduce((a, b) => a + b.pct, 0) / STATE.assessments.length : accuracy;
+    const composite = Math.round((accuracy + avgAssess) / 2);
+    skillLevel = classifySkill(composite);
+  }
+
+  const topicStats = {};
+  QUESTIONS.forEach(q => {
+    if (!topicStats[q.topic]) topicStats[q.topic] = { total: 0, attempted: 0, correct: 0 };
+    topicStats[q.topic].total++;
+    const r = STATE.questionResults[q.id];
+    if (r) {
+      topicStats[q.topic].attempted++;
+      if (r.status === 'correct') topicStats[q.topic].correct++;
+    }
+  });
+
+  const domainStats = {};
+  QUESTIONS.forEach(q => {
+    if (!domainStats[q.domain]) domainStats[q.domain] = { total: 0, attempted: 0, correct: 0 };
+    domainStats[q.domain].total++;
+    const r = STATE.questionResults[q.id];
+    if (r) {
+      domainStats[q.domain].attempted++;
+      if (r.status === 'correct') domainStats[q.domain].correct++;
+    }
+  });
+
+  const weakTopics = Object.entries(topicStats)
+    .filter(([, s]) => s.attempted > 0 && (s.correct / s.attempted) < 0.7)
+    .map(([t, s]) => ({ topic: t, acc: Math.round((s.correct / s.attempted) * 100) }));
+  const strongTopics = Object.entries(topicStats)
+    .filter(([, s]) => s.attempted > 0 && (s.correct / s.attempted) >= 0.75)
+    .map(([t, s]) => ({ topic: t, acc: Math.round((s.correct / s.attempted) * 100) }));
+
+  return { totalTopics, completedTopics, totalQuestions, attempted, correct, partial, incorrect, accuracy, skillLevel, topicStats, domainStats, weakTopics, strongTopics };
+}
+
+function classifySkill(pct) {
+  if (pct <= 40) return 'Beginner – Needs Improvement';
+  if (pct <= 60) return 'Developing – Basic Knowledge';
+  if (pct <= 75) return 'Intermediate – Good Understanding';
+  if (pct <= 90) return 'Advanced – Strong SQL Skills';
+  return 'Expert – Excellent Performance';
+}
+
+function renderResultTable(res, compact = false) {
+  if (!res) return '';
+  if (!res.ok) {
+    return `<div class="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-mono"><strong>SQL Error:</strong> ${escapeHtml(res.error)}</div>`;
+  }
+  if (!res.columns || res.columns.length === 0) {
+    return `<div class="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs">${escapeHtml(res.message || 'Executed successfully.')} <span class="opacity-70">(${res.ms} ms)</span></div>`;
+  }
+  const pad = compact ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-xs';
+  return `
+    <div class="flex items-center justify-between text-xs text-slate-400 mb-1.5">
+      <span class="text-emerald-400 font-medium">✓ ${res.rowCount} row${res.rowCount === 1 ? '' : 's'} returned</span>
+      <span>${res.ms} ms • SQLite 3 WASM</span>
+    </div>
+    <div class="overflow-x-auto rounded-lg border border-slate-700/60">
+      <table class="w-full text-left border-collapse">
+        <thead><tr class="bg-slate-800/90 text-slate-200 border-b border-slate-700">${res.columns.map(c => `<th class="${pad} font-mono font-semibold whitespace-nowrap">${escapeHtml(c)}</th>`).join('')}</tr></thead>
+        <tbody class="divide-y divide-slate-800/70">
+          ${res.rows.slice(0, 100).map(row => `<tr class="hover:bg-slate-800/40">${row.map(cell => `<td class="${pad} font-mono whitespace-nowrap">${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+function renderCodeBlock(sql, label = 'SQL', extraActionsHtml = '') {
+  return `<div class="code-block-wrap sql-code-surface">
+    <div class="code-block-header">
+      <span class="font-mono font-semibold">${escapeHtml(label)}</span>
+      <div class="flex items-center gap-1.5">
+        ${extraActionsHtml}
+        <button onclick="copyFromAttr(this)" data-copy="${escapeAttr(sql)}" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium flex items-center gap-1 transition">
+          <i data-lucide="copy" class="w-3 h-3"></i> Copy Code
+        </button>
+      </div>
+    </div>
+    <pre><code>${highlightSql(sql)}</code></pre>
+  </div>`;
+}
+
+// ==================== NAVIGATION & SHELL ====================
+const NAV_ITEMS = [
+  { id: 'dashboard', label: 'Dashboard', icon: 'layout-dashboard' },
+  { id: 'learn', label: 'Learn SQL', icon: 'book-open' },
+  { id: 'playground', label: 'SQL Playground', icon: 'terminal' },
+  { id: 'practice', label: 'Practice Questions', icon: 'code-2' },
+  { id: 'levels', label: 'Level-Wise Practice', icon: 'layers' },
+  { id: 'databases', label: 'Database Explorer', icon: 'database' },
+  { id: 'domains', label: 'Domain-Based Practice', icon: 'briefcase' },
+  { id: 'challenges', label: 'SQL Business Challenges', icon: 'trophy' },
+  { id: 'interview', label: 'Interview Preparation', icon: 'target' },
+  { id: 'assessment', label: 'Self Assessment', icon: 'clipboard-check' },
+  { id: 'progress', label: 'My Progress', icon: 'bar-chart-3' },
+  { id: 'resources', label: 'SQL Resources', icon: 'file-text' },
+  { id: 'settings', label: 'Settings', icon: 'settings' }
+];
+
+function navigate(pageId) {
+  CURRENT_PAGE = pageId;
+  document.getElementById('mobile-sidebar-backdrop').classList.add('hidden');
+  document.getElementById('sidebar').classList.add('-translate-x-full');
+  renderSidebar();
+  renderCurrentPage();
+  document.getElementById('main-scroll').scrollTop = 0;
+}
+
+function renderSidebar() {
+  const nav = document.getElementById('sidebar-nav');
+  nav.innerHTML = NAV_ITEMS.map(item => {
+    const active = item.id === CURRENT_PAGE;
+    return `<button onclick="navigate('${item.id}')" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${active ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20' : 'text-slate-400 hover:text-white hover:bg-slate-800/70'}">
+      <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0"></i>
+      <span class="sidebar-label truncate">${item.label}</span>
+    </button>`;
+  }).join('');
+  if (window.lucide) lucide.createIcons();
+}
+
+function toggleTheme() {
+  STATE.theme = STATE.theme === 'dark' ? 'light' : 'dark';
+  safeSet(STORAGE_THEME_KEY, STATE.theme);
+  applyTheme();
+  saveState();
+  if (IS_AUTHENTICATED) renderCurrentPage();
+}
+
+function applyTheme() {
+  document.documentElement.classList.toggle('light-mode', STATE.theme === 'light');
+  const btn = document.getElementById('theme-toggle-btn');
+  if (btn) {
+    btn.innerHTML = STATE.theme === 'dark'
+      ? '<i data-lucide="sun" class="w-4 h-4"></i>'
+      : '<i data-lucide="moon" class="w-4 h-4"></i>';
+    if (window.lucide) lucide.createIcons();
+  }
+}
+
+function toggleSidebarCollapse() {
+  document.getElementById('sidebar').classList.toggle('sidebar-collapsed');
+}
+
+function toggleMobileSidebar() {
+  document.getElementById('sidebar').classList.toggle('-translate-x-full');
+  document.getElementById('mobile-sidebar-backdrop').classList.toggle('hidden');
+}
+
+function destroyCharts() {
+  Object.values(CHARTS).forEach(ch => { try { ch.destroy(); } catch {} });
+  CHARTS = {};
+}
+
+function renderCurrentPage() {
+  if (!IS_AUTHENTICATED) return;
+  destroyCharts();
+  const titleObj = NAV_ITEMS.find(n => n.id === CURRENT_PAGE);
+  document.getElementById('topbar-title').textContent = titleObj ? titleObj.label : 'KQube Learning Lab';
+  document.getElementById('topbar-user-name').textContent = USERS[CURRENT_USER]?.name || 'Learner';
+  const main = document.getElementById('page-content');
+  const renderers = {
+    dashboard: renderDashboard,
+    learn: renderLearnSql,
+    playground: renderPlayground,
+    practice: renderPractice,
+    levels: renderLevels,
+    databases: renderDatabases,
+    domains: renderDomains,
+    challenges: renderChallenges,
+    interview: renderInterview,
+    assessment: renderAssessment,
+    progress: renderProgress,
+    resources: renderResources,
+    settings: renderSettings
+  };
+  (renderers[CURRENT_PAGE] || renderDashboard)(main);
+  if (window.lucide) lucide.createIcons();
+}
+
+// ==================== PAGE 1: DASHBOARD ====================
+function renderDashboard(el) {
+  const m = computeMetrics();
+  const nextTopic = CURRICULUM.find(t => !STATE.completedTopics.includes(t.id)) || CURRICULUM[0];
+  const nextQ = QUESTIONS.find(q => !STATE.questionResults[q.id] || STATE.questionResults[q.id].status !== 'correct') || QUESTIONS[0];
+  const nextChallenge = CHALLENGES[0];
+
+  el.innerHTML = `
+    <div class="space-y-6">
+      <div class="rounded-2xl p-6 bg-gradient-to-r from-blue-600/20 via-purple-600/15 to-slate-900/60 border border-blue-500/25 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="flex items-start gap-3.5">
+          <img src="logo.svg" alt="KQube Learning Lab Logo" class="w-12 h-12 shrink-0 hidden sm:block drop-shadow-lg mt-0.5" />
+          <div>
+            <div class="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-400 mb-1">
+              <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Welcome back, ${escapeHtml(USERS[CURRENT_USER].name)}
+            </div>
+            <h2 class="text-2xl font-bold tracking-tight">KQube Learning Lab</h2>
+            <p class="text-sm text-slate-400 mt-1">Learn SQL. Practice Queries. Solve Business Problems. Crack Interviews. — Structured from Beginner to Interview Mastery across 9 Live Databases.</p>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="openTopic('${nextTopic.id}')" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium flex items-center gap-2"><i data-lucide="book-open" class="w-4 h-4"></i> Continue Learning</button>
+          <button onclick="openQuestion('${nextQ.id}')" class="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-sm font-medium flex items-center gap-2"><i data-lucide="play" class="w-4 h-4"></i> Resume Practice</button>
+          <button onclick="navigate('playground')" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm font-medium flex items-center gap-2"><i data-lucide="terminal" class="w-4 h-4"></i> Open Playground</button>
+        </div>
+      </div>
+
+      <!-- KPI Grid -->
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        ${kpiCard('Topics Completed', `${m.completedTopics}/${m.totalTopics}`, 'book-open', 'blue')}
+        ${kpiCard('Questions Attempted', `${m.attempted}/${m.totalQuestions}`, 'code-2', 'purple')}
+        ${kpiCard('Correct / Incorrect', `${m.correct} / ${m.incorrect}`, 'check-circle-2', 'emerald')}
+        ${kpiCard('Overall Accuracy', `${m.accuracy}%`, 'percent', 'amber')}
+        ${kpiCard('Sessions / Streak', `${STATE.sessions} / ${STATE.streakDays}d`, 'flame', 'rose')}
+      </div>
+
+      <!-- Current Skill Level Banner -->
+      <div class="card-surface rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400"><i data-lucide="award" class="w-5 h-5"></i></div>
+          <div>
+            <div class="text-xs text-slate-400">My Current SQL Skill Level</div>
+            <div class="font-semibold text-base">${m.skillLevel}</div>
+          </div>
+        </div>
+        <button onclick="navigate('assessment')" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Take Self Assessment →</button>
+      </div>
+
+      <!-- 4 Live Charts -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="card-surface rounded-xl p-4">
+          <h3 class="text-sm font-semibold mb-3">Overall Learning Progress</h3>
+          <div class="relative h-60"><canvas id="dash-chart-progress"></canvas></div>
+        </div>
+        <div class="card-surface rounded-xl p-4">
+          <h3 class="text-sm font-semibold mb-3">Topic-Wise Accuracy (%)</h3>
+          <div class="relative h-60"><canvas id="dash-chart-topics"></canvas></div>
+        </div>
+        <div class="card-surface rounded-xl p-4">
+          <h3 class="text-sm font-semibold mb-3">Practice Performance by Difficulty</h3>
+          <div class="relative h-60"><canvas id="dash-chart-levels"></canvas></div>
+        </div>
+        <div class="card-surface rounded-xl p-4">
+          <h3 class="text-sm font-semibold mb-3">Assessment Scores Over Time</h3>
+          <div class="relative h-60"><canvas id="dash-chart-assess"></canvas></div>
+        </div>
+      </div>
+
+      <!-- Actionable Cards -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div class="card-surface rounded-xl p-4 space-y-3">
+          <h3 class="text-sm font-semibold flex items-center gap-2"><i data-lucide="compass" class="w-4 h-4 text-blue-400"></i> Recommended Learning & Practice</h3>
+          <div class="space-y-2">
+            <button onclick="openLevel(1)" class="w-full text-left p-3 rounded-lg bg-slate-800/50 hover:bg-slate-800 border border-slate-700/60 transition">
+              <div class="text-xs font-semibold text-emerald-400">Level 1 • Beginner</div>
+              <div class="text-sm font-medium mt-0.5">Day 1–2 Course Fundamentals (shop_db)</div>
+            </button>
+            <button onclick="openLevel(2)" class="w-full text-left p-3 rounded-lg bg-slate-800/50 hover:bg-slate-800 border border-slate-700/60 transition">
+              <div class="text-xs font-semibold text-blue-400">Level 2 • Intermediate</div>
+              <div class="text-sm font-medium mt-0.5">GROUP BY, HAVING & Multi-Table Joins</div>
+            </button>
+            <button onclick="openChallenge('${nextChallenge.id}')" class="w-full text-left p-3 rounded-lg bg-slate-800/50 hover:bg-slate-800 border border-slate-700/60 transition">
+              <div class="text-xs font-semibold text-purple-400">Recommended Next Challenge</div>
+              <div class="text-sm font-medium mt-0.5">${nextChallenge.title}</div>
+            </button>
+          </div>
+        </div>
+
+        <div class="card-surface rounded-xl p-4 space-y-3">
+          <h3 class="text-sm font-semibold flex items-center gap-2"><i data-lucide="alert-triangle" class="w-4 h-4 text-amber-400"></i> Weak Topics & Focus Areas</h3>
+          ${m.weakTopics.length ? m.weakTopics.map(w => `
+            <div class="flex items-center justify-between p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20">
+              <span class="text-xs font-medium">${w.topic}</span>
+              <span class="text-xs font-mono text-amber-400">${w.acc}%</span>
+            </div>`).join('') : '<p class="text-xs text-slate-400">No weak topics flagged yet! Attempt practice questions or an assessment to identify topics that need extra practice.</p>'}
+          <div class="pt-2 border-t border-slate-800">
+            <div class="text-xs font-semibold text-slate-400 mb-2">Recently Attempted Questions</div>
+            ${Object.entries(STATE.questionResults).slice(-3).reverse().map(([qid, r]) => {
+              const q = QUESTIONS.find(x => x.id === qid);
+              if (!q) return '';
+              return `<button onclick="openQuestion('${qid}')" class="w-full flex items-center justify-between py-1.5 text-xs hover:text-blue-400">
+                <span class="truncate pr-2">${q.title}</span>
+                <span class="${r.status === 'correct' ? 'text-emerald-400' : r.status === 'partial' ? 'text-amber-400' : 'text-rose-400'} font-mono">${r.score}/${r.maxMarks}</span>
+              </button>`;
+            }).join('') || '<p class="text-xs text-slate-500">No questions attempted yet.</p>'}
+          </div>
+        </div>
+
+        <div class="card-surface rounded-xl p-4 space-y-3">
+          <h3 class="text-sm font-semibold flex items-center gap-2"><i data-lucide="activity" class="w-4 h-4 text-emerald-400"></i> Recent Activities</h3>
+          <div class="space-y-2 max-h-56 overflow-y-auto">
+            ${STATE.activities.length ? STATE.activities.slice(0, 8).map(a => `
+              <div class="flex items-start justify-between gap-2 text-xs p-2 rounded-lg bg-slate-800/40">
+                <div><div class="font-medium">${escapeHtml(a.label)}</div><div class="text-slate-400">${escapeHtml(a.detail)}</div></div>
+                <span class="text-slate-500 shrink-0">${a.time}</span>
+              </div>`).join('') : '<p class="text-xs text-slate-400">Your live activity feed updates automatically as you complete lessons, run SQL queries, and solve problems.</p>'}
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  if (window.Chart) {
+    const textColor = STATE.theme === 'light' ? '#334155' : '#94a3b8';
+    const gridColor = STATE.theme === 'light' ? 'rgba(148,163,184,0.2)' : 'rgba(148,163,184,0.12)';
+
+    CHARTS.p1 = new Chart(document.getElementById('dash-chart-progress'), {
+      type: 'doughnut',
+      data: {
+        labels: ['Completed Topics', 'Remaining Topics', 'Solved Questions', 'Unsolved Questions'],
+        datasets: [{ data: [m.completedTopics, Math.max(0, m.totalTopics - m.completedTopics), m.correct, Math.max(0, m.totalQuestions - m.correct)], backgroundColor: ['#3b82f6', '#1e293b', '#10b981', '#334155'], borderWidth: 0 }]
+      },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { color: textColor, boxWidth: 10, font: { size: 11 } } } } }
+    });
+
+    const tLabels = Object.keys(m.topicStats);
+    const tData = tLabels.map(t => m.topicStats[t].attempted ? Math.round((m.topicStats[t].correct / m.topicStats[t].attempted) * 100) : 0);
+    CHARTS.p2 = new Chart(document.getElementById('dash-chart-topics'), {
+      type: 'bar',
+      data: { labels: tLabels, datasets: [{ label: 'Accuracy %', data: tData, backgroundColor: '#8b5cf6', borderRadius: 6 }] },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { display: false } } }
+    });
+
+    const lvlLabels = ['L1 Beginner', 'L2 Interm.', 'L3 Advanced', 'L4 Expert', 'L5 Interview'];
+    const lvlSolved = [1, 2, 3, 4, 5].map(l => QUESTIONS.filter(q => q.level === l && STATE.questionResults[q.id]?.status === 'correct').length);
+    const lvlTotal = [1, 2, 3, 4, 5].map(l => QUESTIONS.filter(q => q.level === l).length);
+    CHARTS.p3 = new Chart(document.getElementById('dash-chart-levels'), {
+      type: 'bar',
+      data: { labels: lvlLabels, datasets: [{ label: 'Solved', data: lvlSolved, backgroundColor: '#10b981', borderRadius: 6 }, { label: 'Total', data: lvlTotal, backgroundColor: 'rgba(59,130,246,0.25)', borderRadius: 6 }] },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor }, grid: { display: false } } }, plugins: { legend: { labels: { color: textColor } } } }
+    });
+
+    const aLabels = STATE.assessments.length ? STATE.assessments.map((a, i) => `#${i + 1} ${a.category.slice(0, 10)}`) : ['No assessments yet'];
+    const aData = STATE.assessments.length ? STATE.assessments.map(a => a.pct) : [0];
+    CHARTS.p4 = new Chart(document.getElementById('dash-chart-assess'), {
+      type: 'line',
+      data: { labels: aLabels, datasets: [{ label: 'Score %', data: aData, borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,0.15)', fill: true, tension: 0.35 }] },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor }, grid: { display: false } } }, plugins: { legend: { display: false } } }
+    });
+  }
+}
+
+function kpiCard(label, value, icon, color) {
+  const cMap = {
+    blue: 'text-blue-400 bg-blue-500/10 border-blue-500/20',
+    purple: 'text-purple-400 bg-purple-500/10 border-purple-500/20',
+    emerald: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+    amber: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
+    rose: 'text-rose-400 bg-rose-500/10 border-rose-500/20'
+  };
+  return `<div class="card-surface rounded-xl p-3.5 flex items-center gap-3">
+    <div class="w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${cMap[color]}"><i data-lucide="${icon}" class="w-4 h-4"></i></div>
+    <div class="min-w-0"><div class="text-[11px] text-slate-400 leading-tight">${label}</div><div class="text-lg font-bold tracking-tight mt-0.5">${value}</div></div>
+  </div>`;
+}
+
+// ==================== PAGE 2: COMPREHENSIVE LEARN SQL SECTION ====================
+function openTopic(id) { LEARN_SELECTED_ID = id; navigate('learn'); }
+
+const LEARN_LEVEL_META = [
+  { id: 'all', label: 'All Levels', badge: 'All' },
+  { id: 1, label: '1. Beginner', desc: 'Terminology, CREATE, INSERT, SELECT, WHERE, ORDER BY' },
+  { id: 2, label: '2. Intermediate', desc: 'Aggregates, GROUP BY, HAVING, ETL, Multi-Table Joins' },
+  { id: 3, label: '3. Advanced', desc: 'Subqueries, CTEs, CASE, COALESCE, Set Operations' },
+  { id: 4, label: '4. Expert', desc: 'Window Functions, Recursive CTEs, Optimization, Normalization' },
+  { id: 5, label: '5. Interview Prep', desc: 'Patterns, Traps & Technical Interview Walkthroughs' }
+];
+
+function renderLearnSql(el) {
+  const filtered = CURRICULUM.filter(t => {
+    if (LEARN_LEVEL_FILTER !== 'all' && Number(t.level) !== Number(LEARN_LEVEL_FILTER)) return false;
+    if (LEARN_FILTER === 'pptx' && t.sourceType !== 'PPTX Course Material') return false;
+    if (LEARN_FILTER === 'supp' && t.sourceType === 'PPTX Course Material') return false;
+    if (LEARN_SEARCH) {
+      const s = LEARN_SEARCH.toLowerCase();
+      return t.title.toLowerCase().includes(s) ||
+        t.module.toLowerCase().includes(s) ||
+        t.topicTag.toLowerCase().includes(s) ||
+        t.intro.toLowerCase().includes(s) ||
+        (t.definition?.formal || '').toLowerCase().includes(s);
+    }
+    return true;
+  });
+
+  const topic = filtered.find(t => t.id === LEARN_SELECTED_ID) || CURRICULUM.find(t => t.id === LEARN_SELECTED_ID) || filtered[0] || CURRICULUM[0];
+  const idx = CURRICULUM.findIndex(t => t.id === topic.id);
+  const isDone = STATE.completedTopics.includes(topic.id);
+  const isBookmarked = STATE.bookmarkedTopics.includes(topic.id);
+  const completedPct = Math.round((STATE.completedTopics.length / CURRICULUM.length) * 100);
+
+  // Group filtered topics by level 1..5
+  const levelGroups = [1, 2, 3, 4, 5].map(lvl => ({
+    lvl,
+    meta: LEARN_LEVEL_META.find(m => m.id === lvl),
+    items: filtered.filter(t => t.level === lvl)
+  })).filter(g => g.items.length > 0);
+
+  const lvlBadgeColors = {
+    1: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+    2: 'bg-blue-500/15 text-blue-400 border-blue-500/30',
+    3: 'bg-purple-500/15 text-purple-400 border-purple-500/30',
+    4: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+    5: 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+  };
+
+  el.innerHTML = `
+    <div class="space-y-4">
+      <!-- Structured Learning Progression Banner -->
+      <div class="card-surface rounded-2xl p-4 sm:p-5 space-y-3">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <div class="text-xs font-semibold uppercase tracking-wider text-blue-400">Structured Learning Path • Beginner to Interview Mastery</div>
+            <h2 class="text-lg sm:text-xl font-bold mt-0.5">Comprehensive SQL Learning Curriculum</h2>
+            <p class="text-xs text-slate-400 mt-0.5">Every topic teaches the Definition, Step-by-Step Explanation with Analogies, Practical Code & Live Execution, Common Mistakes, and Interview Takeaways.</p>
+          </div>
+          <div class="min-w-[200px] space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-slate-400">Curriculum Progress</span>
+              <span class="font-semibold text-emerald-400">${STATE.completedTopics.length}/${CURRICULUM.length} (${completedPct}%)</span>
+            </div>
+            <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+              <div class="h-full bg-gradient-to-r from-blue-500 to-emerald-500 transition-all duration-300" style="width:${completedPct}%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Level Sequence Filter Pills -->
+        <div class="flex flex-wrap gap-1.5 pt-1">
+          ${LEARN_LEVEL_META.map(m => {
+            const active = String(LEARN_LEVEL_FILTER) === String(m.id);
+            const cnt = m.id === 'all' ? CURRICULUM.length : CURRICULUM.filter(t => t.level === m.id).length;
+            return `<button onclick="LEARN_LEVEL_FILTER='${m.id}';renderCurrentPage()" class="px-3 py-1.5 rounded-lg text-xs font-medium border transition ${active ? 'bg-blue-600 text-white border-blue-500 shadow-sm' : 'bg-slate-900/60 border-slate-700/70 text-slate-300 hover:border-slate-500'}">${m.label} <span class="opacity-70">(${cnt})</span></button>`;
+          }).join('')}
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Left Topic Navigation Sidebar -->
+        <div class="lg:col-span-4 space-y-3">
+          <div class="card-surface rounded-xl p-3 space-y-2.5">
+            <div class="relative">
+              <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
+              <input id="learn-search-inp" value="${escapeHtml(LEARN_SEARCH)}" oninput="LEARN_SEARCH=this.value;renderCurrentPage()" placeholder="Search topics, terms, SQL..." class="w-full pl-9 pr-3 py-2 text-xs rounded-lg bg-slate-900/70 border border-slate-700 focus:border-blue-500 outline-none" />
+            </div>
+            <div class="flex gap-1.5 text-xs">
+              <button onclick="LEARN_FILTER='all';renderCurrentPage()" class="flex-1 py-1.5 rounded-md font-medium ${LEARN_FILTER === 'all' ? 'bg-blue-600 text-white' : 'bg-slate-800/70 text-slate-400'}">All Sources</button>
+              <button onclick="LEARN_FILTER='pptx';renderCurrentPage()" class="flex-1 py-1.5 rounded-md font-medium ${LEARN_FILTER === 'pptx' ? 'bg-blue-600 text-white' : 'bg-slate-800/70 text-slate-400'}">PPTX Course</button>
+              <button onclick="LEARN_FILTER='supp';renderCurrentPage()" class="flex-1 py-1.5 rounded-md font-medium ${LEARN_FILTER === 'supp' ? 'bg-purple-600 text-white' : 'bg-slate-800/70 text-slate-400'}">Supplementary</button>
+            </div>
+          </div>
+
+          <div class="space-y-4 max-h-[72vh] overflow-y-auto pr-1">
+            ${levelGroups.length ? levelGroups.map(g => `
+              <div class="space-y-2">
+                <div class="px-1 flex items-center justify-between">
+                  <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">${g.meta.label}</span>
+                  <span class="text-[10px] text-slate-500">${g.items.filter(i => STATE.completedTopics.includes(i.id)).length}/${g.items.length} done</span>
+                </div>
+                ${g.items.map(t => {
+                  const done = STATE.completedTopics.includes(t.id);
+                  const active = t.id === topic.id;
+                  return `<button onclick="LEARN_SELECTED_ID='${t.id}';renderCurrentPage()" class="w-full text-left p-3 rounded-xl border transition ${active ? 'bg-blue-600/15 border-blue-500/70' : 'card-surface hover:border-slate-600'}">
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                      <span class="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full ${t.sourceType === 'PPTX Course Material' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-purple-500/15 text-purple-400'}">${t.sourceType === 'PPTX Course Material' ? t.sourceFile.replace('.pptx', '') : 'Supplementary'}</span>
+                      ${done ? '<span class="text-emerald-400 text-xs font-semibold">✓ Done</span>' : `<span class="text-[11px] text-slate-500">${escapeHtml(t.slides)}</span>`}
+                    </div>
+                    <div class="text-sm font-semibold leading-snug">${escapeHtml(t.title)}</div>
+                    <div class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(t.topicTag)}</div>
+                  </button>`;
+                }).join('')}
+              </div>`).join('') : '<div class="card-surface rounded-xl p-4 text-xs text-slate-400">No topics match your current filter. <button onclick="LEARN_SEARCH=\'\';LEARN_FILTER=\'all\';LEARN_LEVEL_FILTER=\'all\';renderCurrentPage()" class="text-blue-400 underline ml-1">Reset filters</button></div>'}
+          </div>
+        </div>
+
+        <!-- Right Detailed Lesson View (Sections A, B, C, D) -->
+        <div class="lg:col-span-8 space-y-4">
+          <div class="card-surface rounded-2xl p-5 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="px-2.5 py-1 rounded-full text-xs font-semibold border ${lvlBadgeColors[topic.level]}">Level ${topic.level}: ${escapeHtml(topic.levelName || 'Core')}</span>
+                <span class="px-2.5 py-1 rounded-full text-xs font-semibold ${topic.sourceType === 'PPTX Course Material' ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-purple-500/15 text-purple-400 border border-purple-500/30'}">${topic.sourceType}</span>
+                <span class="px-2.5 py-1 rounded-full text-xs bg-slate-800 text-slate-300 border border-slate-700">${escapeHtml(topic.sourceFile)} • ${escapeHtml(topic.slides)}</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button onclick="toggleBookmarkTopic('${topic.id}')" class="px-3 py-1.5 rounded-lg text-xs font-medium border ${isBookmarked ? 'bg-amber-500/15 text-amber-400 border-amber-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'}"><i data-lucide="bookmark" class="w-3.5 h-3.5 inline mr-1"></i>${isBookmarked ? 'Bookmarked' : 'Bookmark'}</button>
+                <button onclick="toggleCompleteTopic('${topic.id}')" class="px-3 py-1.5 rounded-lg text-xs font-medium ${isDone ? 'bg-emerald-600 text-white' : 'bg-blue-600 hover:bg-blue-500 text-white'}">${isDone ? '✓ Completed' : 'Mark Completed'}</button>
+              </div>
+            </div>
+
+            <div>
+              <div class="text-xs font-semibold text-blue-400 uppercase tracking-wider">${escapeHtml(topic.module)}</div>
+              <h2 class="text-2xl font-bold mt-1">${escapeHtml(topic.title)}</h2>
+              <p class="text-sm text-slate-300 mt-2 leading-relaxed">${escapeHtml(topic.intro)}</p>
+            </div>
+
+            <!-- Action Bar + Quick Jump + Expand/Collapse -->
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800">
+              <div class="flex flex-wrap gap-2">
+                <button onclick="practiceTopic('${escapeAttr(topic.topicTag)}')" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"><i data-lucide="code-2" class="w-4 h-4"></i> Practice This Topic</button>
+                <button onclick="tryInPlayground(CURRICULUM[${idx}].executionExample, 'shop_db')" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium flex items-center gap-1.5"><i data-lucide="terminal" class="w-4 h-4"></i> Open in Playground</button>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <button onclick="setLearnExpandAll(true)" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300">Expand All</button>
+                <button onclick="setLearnExpandAll(false)" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300">Collapse All</button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap gap-1.5 text-[11px]">
+              <span class="text-slate-500 py-1 pr-1">Jump to:</span>
+              <a href="#sec-a-${topic.id}" onclick="scrollToLearnSection('sec-a-${topic.id}');return false;" class="px-2.5 py-1 rounded-md bg-blue-500/10 text-blue-400 hover:bg-blue-500/20">A. Topic Definition</a>
+              <a href="#sec-b-${topic.id}" onclick="scrollToLearnSection('sec-b-${topic.id}');return false;" class="px-2.5 py-1 rounded-md bg-purple-500/10 text-purple-400 hover:bg-purple-500/20">B. Detailed Explanation</a>
+              <a href="#sec-c-${topic.id}" onclick="scrollToLearnSection('sec-c-${topic.id}');return false;" class="px-2.5 py-1 rounded-md bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20">C. Practical Examples</a>
+              <a href="#sec-d-${topic.id}" onclick="scrollToLearnSection('sec-d-${topic.id}');return false;" class="px-2.5 py-1 rounded-md bg-amber-500/10 text-amber-400 hover:bg-amber-500/20">D. Key Takeaways & Interview</a>
+            </div>
+          </div>
+
+          <!-- A. TOPIC DEFINITION -->
+          <div id="sec-a-${topic.id}">
+            ${collapsibleSection('A. Topic Definition — What It Is, Simple Meaning & Why It Matters', LEARN_EXPAND_ALL, renderSectionA(topic))}
+          </div>
+
+          <!-- B. DETAILED CONCEPT EXPLANATION -->
+          <div id="sec-b-${topic.id}">
+            ${collapsibleSection('B. Detailed Concept Explanation — Step-by-Step Breakdown & Analogies', LEARN_EXPAND_ALL, renderSectionB(topic))}
+          </div>
+
+          <!-- C. PRACTICAL EXAMPLES & MISTAKES -->
+          <div id="sec-c-${topic.id}">
+            ${collapsibleSection('C. Practical Examples, Code Walkthrough & Common Mistakes', LEARN_EXPAND_ALL, renderSectionC(topic, idx))}
+          </div>
+
+          <!-- D. KEY TAKEAWAYS & INTERVIEW PREP -->
+          <div id="sec-d-${topic.id}">
+            ${collapsibleSection('D. Key Takeaways, Commonly Confused Concepts & Interview Prep', LEARN_EXPAND_ALL, renderSectionD(topic))}
+          </div>
+
+          <!-- Prev / Next Navigation -->
+          <div class="flex items-center justify-between pt-2">
+            <button ${idx <= 0 ? 'disabled' : ''} onclick="LEARN_SELECTED_ID='${idx > 0 ? CURRICULUM[idx - 1].id : topic.id}';renderCurrentPage();document.getElementById('main-scroll').scrollTop=0;" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-medium">← Previous Topic</button>
+            <span class="text-xs text-slate-500">Module ${idx + 1} of ${CURRICULUM.length}</span>
+            <button ${idx >= CURRICULUM.length - 1 ? 'disabled' : ''} onclick="LEARN_SELECTED_ID='${idx < CURRICULUM.length - 1 ? CURRICULUM[idx + 1].id : topic.id}';renderCurrentPage();document.getElementById('main-scroll').scrollTop=0;" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-medium">Next Topic →</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderSectionA(topic) {
+  const def = topic.definition || {};
+  return `<div class="space-y-3 pt-2">
+    <div class="p-4 rounded-xl bg-blue-500/10 border border-blue-500/25 space-y-1.5">
+      <div class="text-xs font-bold uppercase tracking-wider text-blue-400 flex items-center gap-1.5"><i data-lucide="book-marked" class="w-3.5 h-3.5"></i> Technical Definition</div>
+      <p class="text-sm text-slate-200 leading-relaxed">${escapeHtml(def.formal || topic.intro)}</p>
+    </div>
+    <div class="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-1.5">
+      <div class="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5"><i data-lucide="smile" class="w-3.5 h-3.5"></i> In Simple Words (Beginner-Friendly)</div>
+      <p class="text-sm text-slate-200 leading-relaxed">${escapeHtml(def.simple || topic.intro)}</p>
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1">
+        <div class="text-xs font-bold text-purple-400 flex items-center gap-1.5"><i data-lucide="zap" class="w-3.5 h-3.5"></i> Why This Concept Matters</div>
+        <p class="text-xs text-slate-300 leading-relaxed">${escapeHtml(def.whyItMatters || '')}</p>
+      </div>
+      <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1">
+        <div class="text-xs font-bold text-amber-400 flex items-center gap-1.5"><i data-lucide="briefcase" class="w-3.5 h-3.5"></i> Where & When It Is Used</div>
+        <p class="text-xs text-slate-300 leading-relaxed">${escapeHtml(def.whenUsed || topic.realWorld)}</p>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderSectionB(topic) {
+  const sections = topic.detailedSections || [];
+  return `<div class="space-y-4 pt-2">
+    ${sections.map((s, i) => `
+      <div class="p-4 rounded-xl bg-slate-900/50 border border-slate-800 space-y-2.5">
+        <div class="flex items-center gap-2">
+          <span class="learn-step-badge bg-blue-600/20 text-blue-400 border border-blue-500/30">${i + 1}</span>
+          <h4 class="text-sm font-bold text-slate-100">${escapeHtml(s.heading.replace(/^\d+\.\s*/, ''))}</h4>
+        </div>
+        <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">${escapeHtml(s.explanation)}</p>
+        ${s.analogy ? `<div class="p-3 rounded-lg bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200 leading-relaxed">
+          <strong class="text-amber-400">Real-World Analogy:</strong> ${escapeHtml(s.analogy)}
+        </div>` : ''}
+        ${(s.keyTerms && s.keyTerms.length) ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+          ${s.keyTerms.map(kt => `<div class="p-2.5 rounded-lg bg-slate-950/60 border border-slate-800/80">
+            <span class="text-[11px] font-bold text-blue-400">${escapeHtml(kt.term)}:</span>
+            <span class="text-[11px] text-slate-300 ml-1">${escapeHtml(kt.desc)}</span>
+          </div>`).join('')}
+        </div>` : ''}
+      </div>`).join('')}
+
+    ${(topic.definitions && topic.definitions.length) ? `
+      <div class="space-y-2 pt-1">
+        <div class="text-xs font-bold uppercase tracking-wider text-slate-400">Key Terminology Glossary</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          ${topic.definitions.map(d => `<div class="p-3 rounded-lg bg-slate-900/60 border border-slate-800">
+            <div class="text-xs font-bold text-blue-400">${escapeHtml(d.term)}</div>
+            <div class="text-xs text-slate-300 mt-1 leading-relaxed">${escapeHtml(d.desc)}</div>
+          </div>`).join('')}
+        </div>
+      </div>` : ''}
+  </div>`;
+}
+
+function renderSectionC(topic, topicIdx) {
+  return `<div class="space-y-4 pt-2">
+    <!-- Core Syntax & Breakdown -->
+    <div class="space-y-2.5">
+      <div class="text-xs font-bold uppercase tracking-wider text-blue-400">Standard Syntax Pattern</div>
+      ${renderCodeBlock(topic.syntax, 'SQL Syntax')}
+      <p class="text-xs text-slate-300 leading-relaxed"><strong>How It Works:</strong> ${escapeHtml(topic.syntaxExplanation)}</p>
+      ${(topic.syntaxBreakdown && topic.syntaxBreakdown.length) ? `
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          ${topic.syntaxBreakdown.map(b => `<div class="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
+            <div class="font-mono text-[11px] font-semibold text-purple-300">${escapeHtml(b.part)}</div>
+            <div class="text-[11px] text-slate-300 mt-1">${escapeHtml(b.meaning)}</div>
+          </div>`).join('')}
+        </div>` : ''}
+    </div>
+
+    <!-- Practical Examples with Live Run -->
+    <div class="space-y-3">
+      <div class="text-xs font-bold uppercase tracking-wider text-emerald-400">Practical Examples & Step-by-Step Execution</div>
+      ${(topic.examples || []).map((ex, exIdx) => {
+        const liveBtn = `<button onclick="runLearnExample(${topicIdx}, ${exIdx})" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 transition"><i data-lucide="play" class="w-3 h-3"></i> Run Live</button>
+          <button onclick="tryInPlayground(CURRICULUM[${topicIdx}].examples[${exIdx}].sqliteSql || CURRICULUM[${topicIdx}].examples[${exIdx}].sql, 'shop_db')" class="px-2.5 py-1 rounded bg-blue-600/25 hover:bg-blue-600/45 text-blue-300 text-[11px]">Playground →</button>`;
+        return `<div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-bold text-blue-300">${escapeHtml(ex.title)}</span>
+            ${ex.sampleInputNote ? `<span class="text-[11px] text-slate-400">Input: ${escapeHtml(ex.sampleInputNote)}</span>` : ''}
+          </div>
+          ${renderCodeBlock(ex.sql, 'SQL Example', liveBtn)}
+          ${ex.stepByStep ? `<div class="p-2.5 rounded-lg bg-slate-950/60 border border-slate-800/80 text-xs text-slate-300">
+            <strong class="text-purple-400">Step-by-Step Execution:</strong> ${escapeHtml(ex.stepByStep)}
+          </div>` : ''}
+          <div class="text-xs text-slate-400">${escapeHtml(ex.note)}</div>
+          <div id="learn-ex-out-${topicIdx}-${exIdx}"></div>
+        </div>`;
+      }).join('')}
+    </div>
+
+    <!-- Sample Input / Expected Output Verification -->
+    <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs font-bold text-emerald-400">Expected Output Preview (on shop_db)</span>
+        <button onclick="runLearnMainExample(${topicIdx})" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold">Verify Live in SQLite WASM</button>
+      </div>
+      ${renderCodeBlock(topic.executionExample, 'Execution Query')}
+      ${renderResultTable({ ok: true, columns: topic.expectedOutput.columns, rows: topic.expectedOutput.rows, rowCount: topic.expectedOutput.rows.length, ms: 'Expected' }, true)}
+      <div id="learn-main-out-${topicIdx}"></div>
+    </div>
+
+    <!-- Common Mistakes: Wrong vs Fixed -->
+    <div class="space-y-2.5">
+      <div class="text-xs font-bold uppercase tracking-wider text-rose-400">Common Mistakes & How to Avoid Them</div>
+      ${(topic.mistakesComparison || []).map(mc => `
+        <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
+          <div class="text-xs font-bold text-rose-300">Mistake: ${escapeHtml(mc.mistake)}</div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div class="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30">
+              <div class="text-[10px] font-bold uppercase text-rose-400 mb-1">✗ Wrong SQL</div>
+              <pre class="font-mono text-[11px] text-rose-200 whitespace-pre-wrap">${escapeHtml(mc.wrongSql)}</pre>
+            </div>
+            <div class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30">
+              <div class="text-[10px] font-bold uppercase text-emerald-400 mb-1">✓ Correct SQL</div>
+              <pre class="font-mono text-[11px] text-emerald-200 whitespace-pre-wrap">${escapeHtml(mc.fixedSql)}</pre>
+            </div>
+          </div>
+          <div class="text-xs text-slate-300"><strong>Why:</strong> ${escapeHtml(mc.why)}</div>
+        </div>`).join('')}
+      ${(topic.commonMistakes && topic.commonMistakes.length) ? `<ul class="list-disc pl-5 text-xs text-slate-300 space-y-1 pt-1">${topic.commonMistakes.map(m => `<li>${escapeHtml(m)}</li>`).join('')}</ul>` : ''}
+    </div>
+  </div>`;
+}
+
+function renderSectionD(topic) {
+  return `<div class="space-y-4 pt-2">
+    ${(topic.takeaways && topic.takeaways.length) ? `
+      <div class="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-2">
+        <div class="text-xs font-bold uppercase tracking-wider text-emerald-400">Important Points to Remember</div>
+        <ul class="space-y-1.5 text-xs text-slate-200">
+          ${topic.takeaways.map(tk => `<li class="flex items-start gap-2"><span class="text-emerald-400 font-bold">✓</span><span>${escapeHtml(tk)}</span></li>`).join('')}
+        </ul>
+      </div>` : ''}
+
+    ${(topic.confusedConcepts && topic.confusedConcepts.length) ? `
+      <div class="space-y-2">
+        <div class="text-xs font-bold uppercase tracking-wider text-amber-400">Commonly Confused Concepts</div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          ${topic.confusedConcepts.map(cc => `<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25">
+            <div class="text-xs font-bold text-amber-300">${escapeHtml(cc.pair)}</div>
+            <div class="text-xs text-slate-300 mt-1 leading-relaxed">${escapeHtml(cc.difference)}</div>
+          </div>`).join('')}
+        </div>
+      </div>` : ''}
+
+    <div class="p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/25 text-xs text-slate-200 leading-relaxed">
+      <strong class="text-blue-400">Practical Industry Applications:</strong> ${escapeHtml(topic.realWorld)}
+    </div>
+
+    <div class="space-y-2.5">
+      <div class="text-xs font-bold uppercase tracking-wider text-purple-400">Important Interview Questions</div>
+      ${(topic.interviewQuestions || []).map(iq => `
+        <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
+          <div class="text-xs font-bold text-purple-300">Q: ${escapeHtml(iq.q)}</div>
+          <div class="text-xs text-slate-300 leading-relaxed"><strong>Answer:</strong> ${escapeHtml(iq.a)}</div>
+          ${iq.sql ? renderCodeBlock(iq.sql, 'Interview SQL Snippet') : ''}
+        </div>`).join('')}
+    </div>
+
+    ${(topic.relatedQuestionIds && topic.relatedQuestionIds.length) ? `
+      <div class="pt-2 border-t border-slate-800 space-y-2">
+        <div class="text-xs font-semibold text-slate-400">Put This Lesson into Practice:</div>
+        <div class="flex flex-wrap gap-2">
+          ${topic.relatedQuestionIds.map(qid => {
+            const q = QUESTIONS.find(x => x.id === qid);
+            return q ? `<button onclick="openQuestion('${qid}')" class="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/30 text-blue-300 text-xs font-medium">${escapeHtml(q.title)} →</button>` : '';
+          }).join('')}
+        </div>
+      </div>` : ''}
+  </div>`;
+}
+
+function runLearnExample(topicIdx, exIdx) {
+  const ex = CURRICULUM[topicIdx]?.examples?.[exIdx];
+  if (!ex) return;
+  const sql = ex.sqliteSql || ex.sql;
+  const res = executeSql('shop_db', sql, true);
+  const out = document.getElementById(`learn-ex-out-${topicIdx}-${exIdx}`);
+  if (out) out.innerHTML = `<div class="mt-2 p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">` + renderResultTable(res, true) + `</div>`;
+}
+
+function runLearnMainExample(topicIdx) {
+  const topic = CURRICULUM[topicIdx];
+  if (!topic) return;
+  const res = executeSql('shop_db', topic.executionExample, true);
+  const out = document.getElementById(`learn-main-out-${topicIdx}`);
+  if (out) out.innerHTML = `<div class="mt-2 p-2.5 rounded-lg bg-slate-950/70 border border-emerald-500/30"><div class="text-[11px] font-semibold text-emerald-400 mb-1">Live SQLite WASM Execution Result:</div>` + renderResultTable(res, true) + `</div>`;
+}
+
+function setLearnExpandAll(expand) {
+  LEARN_EXPAND_ALL = expand;
+  document.querySelectorAll('#page-content details').forEach(d => { d.open = expand; });
+}
+
+function scrollToLearnSection(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const det = el.querySelector('details');
+  if (det) det.open = true;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function collapsibleSection(title, openDefault, innerHtml) {
+  return `<details ${openDefault ? 'open' : ''} class="card-surface rounded-xl overflow-hidden group">
+    <summary class="px-5 py-3.5 cursor-pointer font-semibold text-sm flex items-center justify-between select-none hover:bg-slate-800/40">
+      <span>${title}</span>
+      <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180"></i>
+    </summary>
+    <div class="px-5 pb-5 pt-2 border-t border-slate-800/70">${innerHtml}</div>
+  </details>`;
+}
+
+function toggleCompleteTopic(id) {
+  const i = STATE.completedTopics.indexOf(id);
+  const t = CURRICULUM.find(x => x.id === id);
+  if (i >= 0) STATE.completedTopics.splice(i, 1);
+  else { STATE.completedTopics.push(id); logActivity('learn', 'Completed Topic', t.title); showToast(`Completed: ${t.title}`, 'success'); }
+  saveState();
+  renderCurrentPage();
+}
+
+function toggleBookmarkTopic(id) {
+  const i = STATE.bookmarkedTopics.indexOf(id);
+  if (i >= 0) STATE.bookmarkedTopics.splice(i, 1); else STATE.bookmarkedTopics.push(id);
+  saveState();
+  renderCurrentPage();
+}
+
+function practiceTopic(topicTag) {
+  PRAC_FILTERS = { level: 'all', topic: topicTag, domain: 'all', status: 'all', search: '' };
+  ACTIVE_QUESTION_ID = null;
+  navigate('practice');
+}
+
+function tryInPlayground(sql, dbId = 'shop_db') {
+  PG_DB = dbId;
+  PG_DIALECT = 'sqlite';
+  navigate('playground');
+  setTimeout(() => {
+    const ed = document.getElementById('pg-editor');
+    if (ed) { ed.value = sql; updateLineNumbers('pg-editor', 'pg-lines'); runPlaygroundQuery(); }
+  }, 50);
+}
+
+// ==================== PAGE 3: SQL PLAYGROUND ====================
+function renderPlayground(el) {
+  const schema = getDbSchema(PG_DB);
+  const dbMeta = DATABASES[PG_DB];
+  const isLiveDialect = PG_DIALECT === 'sqlite';
+
+  el.innerHTML = `
+    <div class="space-y-4">
+      <div class="card-surface rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <select onchange="PG_DB=this.value;PG_PREVIEW_TABLE=null;renderCurrentPage()" class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-medium">
+            ${Object.values(DATABASES).map(d => `<option value="${d.id}" ${d.id === PG_DB ? 'selected' : ''}>DB: ${escapeHtml(d.name)}</option>`).join('')}
+          </select>
+          <select onchange="PG_DIALECT=this.value;renderCurrentPage()" class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-medium">
+            <option value="sqlite" ${PG_DIALECT === 'sqlite' ? 'selected' : ''}>Engine: SQLite 3 (Live WASM)</option>
+            <option value="mysql" ${PG_DIALECT === 'mysql' ? 'selected' : ''}>Dialect: MySQL 8.0 (Reference Only)</option>
+            <option value="postgres" ${PG_DIALECT === 'postgres' ? 'selected' : ''}>Dialect: PostgreSQL 16 (Reference Only)</option>
+            <option value="sqlserver" ${PG_DIALECT === 'sqlserver' ? 'selected' : ''}>Dialect: SQL Server (Reference Only)</option>
+          </select>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button onclick="runPlaygroundQuery()" ${!isLiveDialect ? 'disabled' : ''} class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5"><i data-lucide="play" class="w-3.5 h-3.5"></i> Run Query</button>
+          <button onclick="explainPlaygroundQuery()" ${!isLiveDialect ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 text-purple-300 border border-purple-500/30 disabled:opacity-40 text-xs font-medium">EXPLAIN Plan</button>
+          <button onclick="formatEditor('pg-editor','pg-lines')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Format</button>
+          <button onclick="copyText(document.getElementById('pg-editor').value)" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Copy SQL</button>
+          <button onclick="loadSamplePlaygroundQuery()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Sample Query</button>
+          <button onclick="resetDb('${PG_DB}');renderCurrentPage()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Reset DB</button>
+          <button onclick="document.getElementById('pg-editor').value='';updateLineNumbers('pg-editor','pg-lines')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Clear</button>
+        </div>
+      </div>
+
+      ${!isLiveDialect ? `<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center justify-between gap-2">
+        <span><strong>Engine Notice:</strong> Live ${PG_DIALECT.toUpperCase()} execution is unavailable in the browser. Switch engine back to <strong>SQLite 3 (Live WASM)</strong> to execute queries live, or use the Database Explorer to compare dialect syntax.</span>
+        <button onclick="PG_DIALECT='sqlite';renderCurrentPage()" class="px-3 py-1 rounded-lg bg-amber-600 text-white shrink-0 font-semibold">Switch to SQLite WASM</button>
+      </div>` : ''}
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-4 card-surface rounded-xl p-4 space-y-3 max-h-[75vh] overflow-y-auto">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold flex items-center gap-1.5"><i data-lucide="database" class="w-4 h-4 text-blue-400"></i> ${escapeHtml(dbMeta.name)}</h3>
+            <span class="text-[11px] text-slate-400">${schema.length} tables</span>
+          </div>
+          <p class="text-xs text-slate-400">${escapeHtml(dbMeta.description)}</p>
+          <div class="space-y-2">
+            ${schema.map(t => `
+              <div class="rounded-lg border border-slate-800 bg-slate-900/50 overflow-hidden">
+                <div class="px-3 py-2 flex items-center justify-between bg-slate-800/50">
+                  <span class="font-mono text-xs font-semibold text-blue-300">${escapeHtml(t.name)} <span class="text-slate-500 font-normal">(${t.rowCount})</span></span>
+                  <button onclick="previewPlaygroundTable('${t.name}')" class="text-[11px] text-emerald-400 hover:underline">Preview</button>
+                </div>
+                <div class="p-2.5 space-y-1">
+                  ${t.columns.map(c => `<div class="flex items-center justify-between text-[11px] font-mono">
+                    <span class="text-slate-300">${escapeHtml(c.name)} ${c.pk ? '<span class="px-1 rounded bg-blue-500/20 text-blue-400 text-[9px]">PK</span>' : ''} ${c.fk ? `<span class="px-1 rounded bg-purple-500/20 text-purple-300 text-[9px]" title="FK → ${c.fk}">FK</span>` : ''}</span>
+                    <span class="text-slate-500">${escapeHtml(c.type)}</span>
+                  </div>`).join('')}
+                </div>
+              </div>`).join('')}
+          </div>
+        </div>
+
+        <div class="lg:col-span-8 space-y-4">
+          <div class="card-surface rounded-xl overflow-hidden">
+            <div class="px-3 py-2 bg-slate-900/70 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-mono text-slate-400">SQL Editor (Ctrl+Enter to Run)</span>
+              <div class="flex flex-wrap gap-1">
+                ${['SELECT * FROM ', 'WHERE ', 'GROUP BY ', 'INNER JOIN ', 'LEFT JOIN ', 'WITH cte AS ()', 'OVER (PARTITION BY )'].map(snip => `<button onclick="insertSnippet('pg-editor','pg-lines','${snip}')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-blue-300">${snip.trim()}</button>`).join('')}
+              </div>
+            </div>
+            <div class="flex bg-slate-950 font-mono text-xs">
+              <div id="pg-lines" class="py-3 px-2.5 text-right text-slate-600 select-none border-r border-slate-800 leading-6 min-w-[2.5rem]">1</div>
+              <textarea id="pg-editor" rows="9" spellcheck="false" oninput="updateLineNumbers('pg-editor','pg-lines')" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();runPlaygroundQuery();}" class="w-full bg-transparent text-slate-100 p-3 leading-6 outline-none resize-y" placeholder="-- Write standard SQLite SQL here and click Run Query...">SELECT c.name, COUNT(o.order_id) AS order_count
+FROM customers c
+LEFT JOIN orders o ON c.customer_id = o.customer_id
+GROUP BY c.name
+ORDER BY order_count DESC;</textarea>
+            </div>
+          </div>
+
+          <div id="pg-results" class="card-surface rounded-xl p-4 min-h-[180px]">
+            <div class="text-xs text-slate-400">Click <strong>Run Query</strong> (or press Ctrl+Enter) to execute live SQL against <strong>${escapeHtml(dbMeta.name)}</strong> in SQLite 3 WASM.</div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  updateLineNumbers('pg-editor', 'pg-lines');
+}
+
+function updateLineNumbers(editorId, linesId) {
+  const ed = document.getElementById(editorId);
+  const ln = document.getElementById(linesId);
+  if (!ed || !ln) return;
+  const count = Math.max(1, ed.value.split('\n').length);
+  ln.innerHTML = Array.from({ length: count }, (_, i) => i + 1).join('<br>');
+}
+
+function insertSnippet(editorId, linesId, snippet) {
+  const ed = document.getElementById(editorId);
+  if (!ed) return;
+  const start = ed.selectionStart || ed.value.length;
+  ed.value = ed.value.slice(0, start) + snippet + ed.value.slice(ed.selectionEnd || start);
+  ed.focus();
+  updateLineNumbers(editorId, linesId);
+}
+
+function formatEditor(editorId, linesId) {
+  const ed = document.getElementById(editorId);
+  if (!ed) return;
+  ed.value = formatSqlBasic(ed.value);
+  updateLineNumbers(editorId, linesId);
+}
+
+function loadSamplePlaygroundQuery() {
+  const q = QUESTIONS.find(x => x.db === PG_DB) || QUESTIONS[0];
+  const ed = document.getElementById('pg-editor');
+  if (ed) { ed.value = q.solutionSql; updateLineNumbers('pg-editor', 'pg-lines'); runPlaygroundQuery(); }
+}
+
+function previewPlaygroundTable(tableName) {
+  const ed = document.getElementById('pg-editor');
+  if (ed) { ed.value = `SELECT * FROM ${tableName} LIMIT 20;`; updateLineNumbers('pg-editor', 'pg-lines'); runPlaygroundQuery(); }
+}
+
+function runPlaygroundQuery() {
+  const ed = document.getElementById('pg-editor');
+  const out = document.getElementById('pg-results');
+  if (!ed || !out) return;
+  const res = executeSql(PG_DB, ed.value, false);
+  out.innerHTML = renderResultTable(res);
+  if (res.ok) logActivity('playground', 'Ran Playground Query', `${DATABASES[PG_DB].name} (${res.rowCount} rows)`);
+}
+
+function explainPlaygroundQuery() {
+  const ed = document.getElementById('pg-editor');
+  const out = document.getElementById('pg-results');
+  if (!ed || !out) return;
+  const res = executeSql(PG_DB, 'EXPLAIN QUERY PLAN ' + ed.value.replace(/^EXPLAIN QUERY PLAN\s+/i, ''), false);
+  out.innerHTML = `<div class="text-xs font-semibold text-purple-400 mb-2">SQLite Execution Plan</div>` + renderResultTable(res);
+}
+
+// ==================== PAGE 4: PRACTICE QUESTIONS & ANSWER PAD ====================
+function openQuestion(id) { ACTIVE_QUESTION_ID = id; navigate('practice'); }
+
+function renderPractice(el) {
+  if (ACTIVE_QUESTION_ID) { renderQuestionPad(el, ACTIVE_QUESTION_ID); return; }
+  const topics = [...new Set(QUESTIONS.map(q => q.topic))];
+  const domains = [...new Set(QUESTIONS.map(q => q.domain))];
+
+  const filtered = QUESTIONS.filter(q => {
+    if (PRAC_FILTERS.level !== 'all' && String(q.level) !== String(PRAC_FILTERS.level)) return false;
+    if (PRAC_FILTERS.topic !== 'all' && q.topic !== PRAC_FILTERS.topic) return false;
+    if (PRAC_FILTERS.domain !== 'all' && q.domain !== PRAC_FILTERS.domain) return false;
+    if (PRAC_FILTERS.status === 'solved' && STATE.questionResults[q.id]?.status !== 'correct') return false;
+    if (PRAC_FILTERS.status === 'unsolved' && STATE.questionResults[q.id]?.status === 'correct') return false;
+    if (PRAC_FILTERS.status === 'bookmarked' && !STATE.bookmarkedQuestions.includes(q.id)) return false;
+    if (PRAC_FILTERS.search) {
+      const s = PRAC_FILTERS.search.toLowerCase();
+      return q.title.toLowerCase().includes(s) || q.statement.toLowerCase().includes(s) || q.topic.toLowerCase().includes(s);
+    }
+    return true;
+  });
+
+  el.innerHTML = `
+    <div class="space-y-4">
+      <div class="card-surface rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+        <input value="${escapeHtml(PRAC_FILTERS.search)}" oninput="PRAC_FILTERS.search=this.value;renderCurrentPage()" placeholder="Search questions..." class="lg:col-span-2 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs outline-none" />
+        <select onchange="PRAC_FILTERS.level=this.value;renderCurrentPage()" class="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs">
+          <option value="all">All Levels (1–5)</option>
+          <option value="1" ${PRAC_FILTERS.level == '1' ? 'selected' : ''}>Level 1: Beginner</option>
+          <option value="2" ${PRAC_FILTERS.level == '2' ? 'selected' : ''}>Level 2: Intermediate</option>
+          <option value="3" ${PRAC_FILTERS.level == '3' ? 'selected' : ''}>Level 3: Advanced</option>
+          <option value="4" ${PRAC_FILTERS.level == '4' ? 'selected' : ''}>Level 4: Expert</option>
+          <option value="5" ${PRAC_FILTERS.level == '5' ? 'selected' : ''}>Level 5: Interview</option>
+        </select>
+        <select onchange="PRAC_FILTERS.topic=this.value;renderCurrentPage()" class="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs">
+          <option value="all">All Topics</option>
+          ${topics.map(t => `<option value="${escapeHtml(t)}" ${PRAC_FILTERS.topic === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}
+        </select>
+        <select onchange="PRAC_FILTERS.domain=this.value;renderCurrentPage()" class="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs">
+          <option value="all">All Domains</option>
+          ${domains.map(d => `<option value="${escapeHtml(d)}" ${PRAC_FILTERS.domain === d ? 'selected' : ''}>${escapeHtml(d)}</option>`).join('')}
+        </select>
+        <select onchange="PRAC_FILTERS.status=this.value;renderCurrentPage()" class="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs">
+          <option value="all">All Status</option>
+          <option value="unsolved" ${PRAC_FILTERS.status === 'unsolved' ? 'selected' : ''}>Unsolved</option>
+          <option value="solved" ${PRAC_FILTERS.status === 'solved' ? 'selected' : ''}>Solved</option>
+          <option value="bookmarked" ${PRAC_FILTERS.status === 'bookmarked' ? 'selected' : ''}>Bookmarked</option>
+        </select>
+      </div>
+
+      <div class="text-xs text-slate-400">Showing <strong>${filtered.length}</strong> of ${QUESTIONS.length} auto-evaluated SQL questions</div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        ${filtered.map(q => {
+          const r = STATE.questionResults[q.id];
+          const badgeColors = { 1: 'bg-emerald-500/15 text-emerald-400', 2: 'bg-blue-500/15 text-blue-400', 3: 'bg-purple-500/15 text-purple-400', 4: 'bg-amber-500/15 text-amber-400', 5: 'bg-rose-500/15 text-rose-400' };
+          return `<div class="card-surface rounded-xl p-4 hover:border-blue-500/50 transition flex flex-col justify-between gap-3">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-1.5">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-slate-800 text-slate-400">${q.id.toUpperCase()}</span>
+                  <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full ${badgeColors[q.level]}">L${q.level} ${q.levelName}</span>
+                  <span class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300">${escapeHtml(q.domain)}</span>
+                </div>
+                ${r ? `<span class="text-xs font-semibold shrink-0 ${r.status === 'correct' ? 'text-emerald-400' : r.status === 'partial' ? 'text-amber-400' : 'text-rose-400'}">${r.status === 'correct' ? '✓' : r.status === 'partial' ? '◐' : '✗'} ${r.score}/${r.maxMarks}</span>` : `<span class="text-xs text-slate-500 shrink-0">${q.marks} pts</span>`}
+              </div>
+              <h3 class="font-semibold text-sm">${escapeHtml(q.title)}</h3>
+              <p class="text-xs text-slate-400 mt-1 line-clamp-2">${escapeHtml(q.statement)}</p>
+            </div>
+            <div class="flex items-center justify-between pt-2 border-t border-slate-800/70">
+              <span class="text-[11px] text-slate-500">${escapeHtml(q.topic)} • ${escapeHtml(q.sourceRef)}</span>
+              <button onclick="openQuestion('${q.id}')" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium">Solve →</button>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+}
+
+function renderQuestionPad(el, qId) {
+  const q = QUESTIONS.find(x => x.id === qId) || QUESTIONS[0];
+  const idx = QUESTIONS.findIndex(x => x.id === q.id);
+  const prevRes = STATE.questionResults[q.id];
+  const isBm = STATE.bookmarkedQuestions.includes(q.id);
+  const schema = getDbSchema(q.db).filter(t => !q.tables.length || q.tables.includes(t.name));
+
+  el.innerHTML = `
+    <div class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <button onclick="ACTIVE_QUESTION_ID=null;renderCurrentPage()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium">← Back to Question Bank</button>
+        <div class="flex items-center gap-2">
+          <button onclick="toggleBookmarkQ('${q.id}')" class="px-3 py-1.5 rounded-lg text-xs border ${isBm ? 'bg-amber-500/15 text-amber-400 border-amber-500/40' : 'bg-slate-800 border-slate-700'}">${isBm ? '★ Bookmarked' : '☆ Bookmark'}</button>
+          <button ${idx <= 0 ? 'disabled' : ''} onclick="openQuestion('${idx > 0 ? QUESTIONS[idx - 1].id : q.id}')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs">← Prev</button>
+          <button ${idx >= QUESTIONS.length - 1 ? 'disabled' : ''} onclick="openQuestion('${idx < QUESTIONS.length - 1 ? QUESTIONS[idx + 1].id : q.id}')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs">Next →</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-5 space-y-3">
+          <div class="card-surface rounded-xl p-5 space-y-3">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="px-2 py-0.5 rounded bg-slate-800 font-mono text-[11px] text-slate-300">${q.id.toUpperCase()}</span>
+              <span class="px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-400 text-[11px] font-semibold">Level ${q.level}: ${q.levelName}</span>
+              <span class="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 text-[11px]">${escapeHtml(q.topic)}</span>
+              <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[11px] font-semibold">${q.marks} Marks</span>
+            </div>
+            <h2 class="text-lg font-bold">${escapeHtml(q.title)}</h2>
+            <div class="text-[11px] text-slate-400">DB: <strong>${escapeHtml(DATABASES[q.db].name)}</strong> (SQLite 3 WASM) • Source: ${escapeHtml(q.sourceRef)}</div>
+            <div class="p-3 rounded-lg bg-slate-900/70 border border-slate-800 text-sm leading-relaxed">${escapeHtml(q.statement)}</div>
+            <div class="text-xs text-slate-300"><strong>Business Context:</strong> ${escapeHtml(q.context)}</div>
+            <div class="text-xs text-amber-300/90"><strong>Constraints:</strong> ${escapeHtml(q.constraints)}</div>
+          </div>
+
+          <div class="card-surface rounded-xl p-4 space-y-2.5">
+            <div class="text-xs font-semibold text-blue-400">Required Tables & Schema (${escapeHtml(q.db)})</div>
+            ${schema.length ? schema.map(t => `
+              <div class="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
+                <div class="flex items-center justify-between mb-1">
+                  <span class="font-mono text-xs font-semibold text-slate-200">${t.name} <span class="text-slate-500">(${t.rowCount} rows)</span></span>
+                  <button onclick="previewQuestionTable('${q.db}','${t.name}')" class="text-[11px] text-blue-400 hover:underline">Preview Rows</button>
+                </div>
+                <div class="text-[11px] font-mono text-slate-400">${t.columns.map(c => `${c.name}${c.pk ? ' [PK]' : ''}`).join(', ')}</div>
+              </div>`).join('') : '<div class="text-xs text-slate-400">No table required for this query (e.g., Recursive CTE sequence).</div>'}
+          </div>
+
+          <div class="card-surface rounded-xl p-4 space-y-2">
+            <div class="text-xs font-semibold text-emerald-400">Expected Output Preview (${q.expectedPreview.totalRows} row${q.expectedPreview.totalRows === 1 ? '' : 's'})</div>
+            ${renderResultTable({ ok: true, columns: q.expectedPreview.columns, rows: q.expectedPreview.rows, rowCount: q.expectedPreview.totalRows, ms: 'Ref' }, true)}
+          </div>
+        </div>
+
+        <div class="lg:col-span-7 space-y-4">
+          <div class="card-surface rounded-xl overflow-hidden">
+            <div class="px-4 py-2.5 bg-slate-900/70 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-mono text-slate-400">SQL Answer Pad • SQLite 3 WASM</span>
+              <div class="flex flex-wrap gap-1.5">
+                <button onclick="runQuestionSql('${q.id}')" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-medium">Run Query</button>
+                <button onclick="submitQuestionSql('${q.id}')" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Submit Answer</button>
+                <button onclick="document.getElementById('q-editor').value='';updateLineNumbers('q-editor','q-lines')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Reset</button>
+                <button onclick="document.getElementById('q-hint-box').classList.toggle('hidden')" class="px-2.5 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 text-xs">Hint</button>
+                <button onclick="document.getElementById('q-sol-box').classList.toggle('hidden')" class="px-2.5 py-1.5 rounded-lg bg-purple-500/15 text-purple-300 text-xs">Solution</button>
+              </div>
+            </div>
+            <div class="flex bg-slate-950 font-mono text-xs">
+              <div id="q-lines" class="py-3 px-2.5 text-right text-slate-600 select-none border-r border-slate-800 leading-6 min-w-[2.5rem]">1</div>
+              <textarea id="q-editor" rows="10" spellcheck="false" oninput="updateLineNumbers('q-editor','q-lines')" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();runQuestionSql('${q.id}');}" class="w-full bg-transparent text-slate-100 p-3 leading-6 outline-none resize-y" placeholder="-- Write your SQL solution here...">${escapeHtml(prevRes?.lastSql || '')}</textarea>
+            </div>
+          </div>
+
+          <div id="q-hint-box" class="hidden p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+            <strong>Hint:</strong> ${escapeHtml(q.hint)}
+          </div>
+
+          <div id="q-sol-box" class="hidden card-surface rounded-xl p-4 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold text-purple-400">Reference Solution (SQLite 3)</span>
+              <div class="flex gap-2">
+                <button onclick="copyFromAttr(this)" data-copy="${escapeAttr(q.solutionSql)}" class="text-xs text-slate-300 hover:text-white">Copy SQL</button>
+                <button onclick="document.getElementById('q-editor').value=this.getAttribute('data-sql');updateLineNumbers('q-editor','q-lines')" data-sql="${escapeAttr(q.solutionSql)}" class="text-xs text-blue-400 hover:underline">Load into Editor</button>
+              </div>
+            </div>
+            <pre class="p-3 rounded-lg bg-slate-950 font-mono text-xs overflow-x-auto">${highlightSql(q.solutionSql)}</pre>
+          </div>
+
+          <div id="q-eval-output" class="card-surface rounded-xl p-4 min-h-[160px]">
+            ${prevRes ? `<div class="text-xs text-slate-400">Previous submission: <strong class="${prevRes.status === 'correct' ? 'text-emerald-400' : 'text-amber-400'}">${prevRes.status.toUpperCase()} (${prevRes.score}/${prevRes.maxMarks})</strong>. Run or submit to re-evaluate live.</div>` : '<div class="text-xs text-slate-400">Write your query above and click <strong>Run Query</strong> to inspect output or <strong>Submit Answer</strong> for automatic grading.</div>'}
+          </div>
+        </div>
+      </div>
+    </div>`;
+  updateLineNumbers('q-editor', 'q-lines');
+}
+
+function toggleBookmarkQ(id) {
+  const i = STATE.bookmarkedQuestions.indexOf(id);
+  if (i >= 0) STATE.bookmarkedQuestions.splice(i, 1); else STATE.bookmarkedQuestions.push(id);
+  saveState();
+  renderCurrentPage();
+}
+
+function previewQuestionTable(dbId, tableName) {
+  const out = document.getElementById('q-eval-output');
+  const res = executeSql(dbId, `SELECT * FROM "${tableName}" LIMIT 10;`, true);
+  out.innerHTML = `<div class="text-xs font-semibold text-blue-400 mb-2">Table Preview: ${tableName}</div>` + renderResultTable(res, true);
+}
+
+function runQuestionSql(qId) {
+  const q = QUESTIONS.find(x => x.id === qId);
+  const sql = document.getElementById('q-editor').value;
+  const res = executeSql(q.db, sql, true);
+  document.getElementById('q-eval-output').innerHTML = renderResultTable(res);
+}
+
+function submitQuestionSql(qId) {
+  const q = QUESTIONS.find(x => x.id === qId);
+  const sql = document.getElementById('q-editor').value;
+  const ev = evaluateQuery(q, sql);
+  const prev = STATE.questionResults[qId] || { attempts: 0 };
+  STATE.questionResults[qId] = {
+    status: ev.status, score: ev.score, maxMarks: ev.maxMarks,
+    attempts: prev.attempts + 1, lastSql: sql, updatedAt: new Date().toISOString()
+  };
+  logActivity('practice', `Submitted ${q.id.toUpperCase()}: ${ev.status.toUpperCase()}`, `${q.title} (${ev.score}/${ev.maxMarks})`);
+  saveState();
+
+  const bannerCls = ev.status === 'correct'
+    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+    : ev.status === 'partial'
+      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+      : 'bg-rose-500/15 border-rose-500/40 text-rose-300';
+
+  document.getElementById('q-eval-output').innerHTML = `
+    <div class="p-3.5 rounded-xl border ${bannerCls} mb-3">
+      <div class="flex items-center justify-between font-bold text-sm">
+        <span>${ev.status === 'correct' ? '✓ Accepted — Correct!' : ev.status === 'partial' ? '◐ Partially Correct' : '✗ Incorrect Output'}</span>
+        <span>Score: ${ev.score} / ${ev.maxMarks}</span>
+      </div>
+      <ul class="mt-2 text-xs space-y-1 list-disc pl-4">${ev.feedback.map(f => `<li>${escapeHtml(f)}</li>`).join('')}</ul>
+    </div>
+    ${renderResultTable(ev.userRes, true)}`;
+
+  showToast(ev.status === 'correct' ? `Correct! +${ev.score} pts` : `Evaluated: ${ev.score}/${ev.maxMarks} pts`, ev.status === 'correct' ? 'success' : 'warn');
+}
+
+// ==================== PAGE 5: LEVEL-WISE PRACTICE ====================
+function openLevel(lvl) { ACTIVE_LEVEL = lvl; navigate('levels'); }
+
+function renderLevels(el) {
+  const LEVELS = [
+    { id: 1, name: 'Level 1 — Beginner', desc: 'Database fundamentals, CREATE, INSERT, SELECT, WHERE, DISTINCT, ORDER BY, LIMIT, IS NULL.', textCls: 'text-emerald-400', barCls: 'bg-emerald-500' },
+    { id: 2, name: 'Level 2 — Intermediate', desc: 'Aggregates, GROUP BY, HAVING, INNER/LEFT/RIGHT Joins, multi-table joins, ETL cleaning.', textCls: 'text-blue-400', barCls: 'bg-blue-500' },
+    { id: 3, name: 'Level 3 — Advanced', desc: 'Scalar, list, & correlated subqueries, CTEs, multiple CTEs, CASE, set operations, date/string analytics.', textCls: 'text-purple-400', barCls: 'bg-purple-500' },
+    { id: 4, name: 'Level 4 — Expert', desc: 'Window functions (ROW_NUMBER, RANK, DENSE_RANK, LAG, LEAD), running totals, moving averages, recursive CTEs.', textCls: 'text-amber-400', barCls: 'bg-amber-500' },
+    { id: 5, name: 'Level 5 — SQL Interview & Business Solving', desc: 'Real-world KPIs, multi-table business case studies, company-style challenges, and timed assessments.', textCls: 'text-rose-400', barCls: 'bg-rose-500' }
+  ];
+  const qs = QUESTIONS.filter(q => q.level === ACTIVE_LEVEL);
+
+  el.innerHTML = `
+    <div class="space-y-5">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        ${LEVELS.map(l => {
+          const lQs = QUESTIONS.filter(q => q.level === l.id);
+          const solved = lQs.filter(q => STATE.questionResults[q.id]?.status === 'correct').length;
+          const pct = lQs.length ? Math.round((solved / lQs.length) * 100) : 0;
+          const active = l.id === ACTIVE_LEVEL;
+          return `<button onclick="ACTIVE_LEVEL=${l.id};renderCurrentPage()" class="text-left p-4 rounded-xl border transition ${active ? 'bg-blue-600/15 border-blue-500' : 'card-surface hover:border-slate-600'}">
+            <div class="text-xs font-bold ${l.textCls}">LEVEL ${l.id}</div>
+            <div class="text-sm font-semibold mt-0.5">${l.name.split('—')[1].trim()}</div>
+            <div class="w-full h-1.5 bg-slate-800 rounded-full mt-3 overflow-hidden"><div class="h-full ${l.barCls}" style="width:${pct}%"></div></div>
+            <div class="text-[11px] text-slate-400 mt-1.5">${solved}/${lQs.length} solved (${pct}%)</div>
+          </button>`;
+        }).join('')}
+      </div>
+
+      <div class="card-surface rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-lg font-bold">${LEVELS[ACTIVE_LEVEL - 1].name}</h2>
+            <p class="text-xs text-slate-400 mt-0.5">${LEVELS[ACTIVE_LEVEL - 1].desc}</p>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="LEARN_LEVEL_FILTER=${ACTIVE_LEVEL};navigate('learn')" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Study Level ${ACTIVE_LEVEL} Theory</button>
+            <button onclick="startAssessmentByLevel(${ACTIVE_LEVEL})" class="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold">Take Level ${ACTIVE_LEVEL} Assessment →</button>
+          </div>
+        </div>
+        <div class="divide-y divide-slate-800">
+          ${qs.map(q => {
+            const r = STATE.questionResults[q.id];
+            return `<div class="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="font-mono text-xs text-slate-500">${q.id.toUpperCase()}</span>
+                  <span class="font-medium text-sm">${escapeHtml(q.title)}</span>
+                  ${r?.status === 'correct' ? '<span class="text-xs text-emerald-400 font-semibold">✓ Solved</span>' : ''}
+                </div>
+                <div class="text-xs text-slate-400 mt-0.5">${escapeHtml(q.topic)} • ${escapeHtml(q.domain)} • ${q.marks} pts</div>
+              </div>
+              <button onclick="openQuestion('${q.id}')" class="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium self-start sm:self-center">Solve Question</button>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+
+// ==================== PAGE 6: DATABASE EXPLORER & MULTI-DBMS DIALECTS ====================
+function renderDatabases(el) {
+  const dbMeta = DATABASES[EXP_DB];
+  const schema = getDbSchema(EXP_DB);
+  if (!EXP_TABLE && schema.length) EXP_TABLE = schema[0].name;
+  const preview = EXP_TABLE ? executeSql(EXP_DB, `SELECT * FROM "${EXP_TABLE}" LIMIT 15;`, false) : null;
+
+  const engines = [
+    { id: 'sqlite', name: 'SQLite 3 (WASM)', live: true, note: 'Live in-browser SQL execution engine powered by sql.js 1.11.0.' },
+    { id: 'mysql', name: 'MySQL 8.0', live: false, note: 'Course PPTX reference dialect. Live MySQL server execution is unavailable in browser.' },
+    { id: 'postgres', name: 'PostgreSQL 16', live: false, note: 'Enterprise ANSI-compliant dialect reference. Live execution unavailable in browser.' },
+    { id: 'sqlserver', name: 'Microsoft SQL Server', live: false, note: 'T-SQL enterprise dialect reference. Live execution unavailable in browser.' }
+  ];
+
+  el.innerHTML = `
+    <div class="space-y-5">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        ${engines.map(eng => `
+          <button onclick="EXP_DIALECT='${eng.id}';renderCurrentPage()" class="text-left p-4 rounded-xl border transition ${EXP_DIALECT === eng.id ? 'bg-blue-600/15 border-blue-500' : 'card-surface hover:border-slate-600'}">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-sm">${eng.name}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${eng.live ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-800 text-slate-400'}">${eng.live ? '● Live Engine' : 'Reference Only'}</span>
+            </div>
+            <p class="text-xs text-slate-400 mt-1.5">${eng.note}</p>
+          </button>`).join('')}
+      </div>
+
+      <div class="card-surface rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2">
+            <span class="text-sm font-semibold">Practice Database:</span>
+            <select onchange="EXP_DB=this.value;EXP_TABLE=null;renderCurrentPage()" class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-medium">
+              ${Object.values(DATABASES).map(d => `<option value="${d.id}" ${d.id === EXP_DB ? 'selected' : ''}>${escapeHtml(d.name)}</option>`).join('')}
+            </select>
+          </div>
+          <button onclick="PG_DB='${EXP_DB}';PG_DIALECT='sqlite';navigate('playground')" class="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium">Open in SQL Playground →</button>
+        </div>
+
+        <div class="p-3 rounded-lg bg-slate-900/60 border border-slate-800 text-xs text-slate-300">
+          <strong>Relationships:</strong> ${dbMeta.relationships.join('  •  ')}
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-4 space-y-2">
+            ${schema.map(t => `
+              <button onclick="EXP_TABLE='${t.name}';renderCurrentPage()" class="w-full text-left p-3 rounded-lg border transition ${EXP_TABLE === t.name ? 'bg-blue-600/15 border-blue-500' : 'bg-slate-900/50 border-slate-800 hover:border-slate-600'}">
+                <div class="flex items-center justify-between font-mono text-xs font-semibold"><span>${t.name}</span><span class="text-slate-400">${t.rowCount} rows</span></div>
+                <div class="text-[11px] font-mono text-slate-400 mt-1">${t.columns.map(c => `${c.name}${c.pk ? ' [PK]' : ''}${c.fk ? ' [FK]' : ''}`).join(', ')}</div>
+              </button>`).join('')}
+          </div>
+          <div class="lg:col-span-8 space-y-3">
+            <div class="text-xs font-semibold text-blue-400">Live Table Preview: <span class="font-mono">${escapeHtml(EXP_TABLE || '')}</span></div>
+            ${preview ? renderResultTable(preview, true) : '<div class="text-xs text-slate-400">Select a table to preview live records.</div>'}
+          </div>
+        </div>
+      </div>
+
+      <div class="card-surface rounded-xl p-5 space-y-3">
+        <h3 class="text-sm font-semibold">Cross-Database SQL Syntax Comparison (MySQL vs PostgreSQL vs SQL Server vs SQLite)</h3>
+        <div class="overflow-x-auto rounded-lg border border-slate-800">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead><tr class="bg-slate-800/80 text-slate-200 border-b border-slate-700">
+              <th class="p-2.5">Task</th><th class="p-2.5 text-emerald-400">SQLite 3 (Live)</th><th class="p-2.5 text-blue-400">MySQL 8.0</th><th class="p-2.5 text-purple-400">PostgreSQL 16</th><th class="p-2.5 text-amber-400">SQL Server</th>
+            </tr></thead>
+            <tbody class="divide-y divide-slate-800 font-mono text-[11px]">
+              ${DIALECT_MATRIX.map(r => `<tr class="hover:bg-slate-800/40">
+                <td class="p-2.5 font-sans font-medium text-slate-200">${r.task}</td>
+                <td class="p-2.5 text-emerald-300">${escapeHtml(r.sqlite)}</td>
+                <td class="p-2.5 text-blue-300">${escapeHtml(r.mysql)}</td>
+                <td class="p-2.5 text-purple-300">${escapeHtml(r.postgres)}</td>
+                <td class="p-2.5 text-amber-300">${escapeHtml(r.sqlserver)}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ==================== PAGE 7: DOMAIN-BASED PRACTICE ====================
+function renderDomains(el) {
+  const domainList = Object.values(DATABASES);
+  const currentDb = DATABASES[ACTIVE_DOMAIN_DB] || domainList[0];
+  const domainQs = QUESTIONS.filter(q => q.db === currentDb.id);
+  const schema = getDbSchema(currentDb.id);
+
+  el.innerHTML = `
+    <div class="space-y-5">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        ${domainList.map(d => {
+          const dQs = QUESTIONS.filter(q => q.db === d.id);
+          const solved = dQs.filter(q => STATE.questionResults[q.id]?.status === 'correct').length;
+          const active = d.id === ACTIVE_DOMAIN_DB;
+          return `<button onclick="ACTIVE_DOMAIN_DB='${d.id}';renderCurrentPage()" class="text-left p-4 rounded-xl border transition ${active ? 'bg-blue-600/15 border-blue-500' : 'card-surface hover:border-slate-600'}">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2"><i data-lucide="${d.icon}" class="w-4 h-4 text-blue-400"></i><span class="font-semibold text-sm">${escapeHtml(d.name)}</span></div>
+              <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">${d.badge}</span>
+            </div>
+            <p class="text-xs text-slate-400 mt-1.5 line-clamp-2">${escapeHtml(d.description)}</p>
+            <div class="text-[11px] text-emerald-400 mt-2 font-medium">${solved}/${dQs.length} questions solved</div>
+          </button>`;
+        }).join('')}
+      </div>
+
+      <div class="card-surface rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-lg font-bold">${escapeHtml(currentDb.name)}</h2>
+            <p class="text-xs text-slate-400 mt-0.5">${escapeHtml(currentDb.description)}</p>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="PG_DB='${currentDb.id}';PG_DIALECT='sqlite';navigate('playground')" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Explore in Playground</button>
+            <button onclick="startAssessmentByDomain('${currentDb.id}')" class="px-3.5 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold">Domain Assessment →</button>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          ${schema.map(t => `<span class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 font-mono text-xs text-blue-300">${t.name} <span class="text-slate-500">(${t.rowCount})</span></span>`).join('')}
+        </div>
+        <div class="divide-y divide-slate-800">
+          ${domainQs.map(q => {
+            const r = STATE.questionResults[q.id];
+            return `<div class="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div class="text-sm font-medium">${escapeHtml(q.title)} <span class="text-xs text-slate-400">• L${q.level} ${q.levelName}</span> ${r?.status === 'correct' ? '<span class="text-xs text-emerald-400 ml-1">✓</span>' : ''}</div>
+                <div class="text-xs text-slate-400 mt-0.5">${escapeHtml(q.statement)}</div>
+              </div>
+              <button onclick="openQuestion('${q.id}')" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium shrink-0">Solve →</button>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+
+// ==================== PAGE 8: SQL BUSINESS CHALLENGES ====================
+function openChallenge(chId) {
+  ACTIVE_CHALLENGE_ID = chId;
+  const ch = CHALLENGES.find(c => c.id === chId) || CHALLENGES[0];
+  ACTIVE_CHALLENGE_TASK_ID = ch.tasks[0].id;
+  navigate('challenges');
+}
+
+function renderChallenges(el) {
+  const ch = CHALLENGES.find(c => c.id === ACTIVE_CHALLENGE_ID) || CHALLENGES[0];
+  const task = ch.tasks.find(t => t.id === ACTIVE_CHALLENGE_TASK_ID) || ch.tasks[0];
+  const key = `${ch.id}:${task.id}`;
+  const savedTask = STATE.challengeTasks[key];
+  const savedInsight = STATE.challengeInsights[ch.id] || '';
+  const completedCount = ch.tasks.filter(t => STATE.challengeTasks[`${ch.id}:${t.id}`]?.passed).length;
+
+  el.innerHTML = `
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div class="lg:col-span-4 space-y-2.5">
+        <div class="text-xs font-semibold text-slate-400 uppercase px-1">8 Real-World Business Scenarios</div>
+        ${CHALLENGES.map(c => {
+          const done = c.tasks.filter(t => STATE.challengeTasks[`${c.id}:${t.id}`]?.passed).length;
+          const active = c.id === ch.id;
+          return `<button onclick="ACTIVE_CHALLENGE_ID='${c.id}';ACTIVE_CHALLENGE_TASK_ID='${c.tasks[0].id}';renderCurrentPage()" class="w-full text-left p-3.5 rounded-xl border transition ${active ? 'bg-blue-600/15 border-blue-500' : 'card-surface hover:border-slate-600'}">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="text-blue-400 font-semibold">${escapeHtml(c.domain)}</span>
+              <span class="text-emerald-400 font-mono">${done}/${c.tasks.length} tasks</span>
+            </div>
+            <div class="text-sm font-semibold mt-1">${escapeHtml(c.title)}</div>
+          </button>`;
+        }).join('')}
+      </div>
+
+      <div class="lg:col-span-8 space-y-4">
+        <div class="card-surface rounded-xl p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="px-2.5 py-0.5 rounded-full bg-purple-500/15 text-purple-300 text-xs font-semibold">${escapeHtml(ch.domain)} • ${ch.difficulty}</span>
+            <span class="text-xs font-semibold text-emerald-400">${completedCount} / ${ch.tasks.length} Tasks Completed</span>
+          </div>
+          <h2 class="text-xl font-bold">${escapeHtml(ch.title)}</h2>
+          <p class="text-sm text-slate-300 leading-relaxed">${escapeHtml(ch.background)}</p>
+          <div class="flex flex-wrap gap-1.5 pt-2">
+            ${ch.tasks.map(t => {
+              const p = STATE.challengeTasks[`${ch.id}:${t.id}`]?.passed;
+              const act = t.id === task.id;
+              return `<button onclick="ACTIVE_CHALLENGE_TASK_ID='${t.id}';renderCurrentPage()" class="px-3 py-1.5 rounded-lg text-xs font-medium border ${act ? 'bg-blue-600 text-white border-blue-500' : p ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-slate-900 border-slate-700 text-slate-300'}">${p ? '✓ ' : ''}${escapeHtml(t.title)}</button>`;
+            }).join('')}
+          </div>
+        </div>
+
+        <div class="card-surface rounded-xl p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-blue-300">${escapeHtml(task.title)}</h3>
+            <button onclick="EXP_DB='${ch.db}';EXP_TABLE=null;navigate('databases')" class="text-xs text-slate-400 hover:text-blue-400">Inspect ${ch.db} Schema ↗</button>
+          </div>
+          <p class="text-xs text-slate-300">${escapeHtml(task.prompt)}</p>
+          <div class="rounded-xl overflow-hidden border border-slate-800 bg-slate-950">
+            <div class="px-3 py-2 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between">
+              <span class="text-[11px] font-mono text-slate-400">SQLite 3 WASM • ${ch.db}</span>
+              <div class="flex gap-1.5">
+                <button onclick="runChallengeTask('${ch.id}','${task.id}', false)" class="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white text-xs">Run</button>
+                <button onclick="runChallengeTask('${ch.id}','${task.id}', true)" class="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Check Task</button>
+                <button onclick="document.getElementById('ch-sol').classList.toggle('hidden')" class="px-2.5 py-1 rounded bg-purple-500/15 text-purple-300 text-xs">Solution</button>
+              </div>
+            </div>
+            <textarea id="ch-editor" rows="7" spellcheck="false" class="w-full bg-transparent text-slate-100 font-mono text-xs p-3 outline-none resize-y" placeholder="-- Write SQL for this business task...">${escapeHtml(savedTask?.sql || '')}</textarea>
+          </div>
+          <div id="ch-sol" class="hidden">${renderCodeBlock(task.solutionSql, 'Reference Solution')}</div>
+          <div id="ch-output"></div>
+        </div>
+
+        <div class="card-surface rounded-xl p-5 space-y-2.5">
+          <h3 class="text-sm font-semibold flex items-center gap-2"><i data-lucide="lightbulb" class="w-4 h-4 text-amber-400"></i> Business Insights Reflection</h3>
+          <p class="text-xs text-slate-400">${escapeHtml(ch.insightPrompt)}</p>
+          <textarea id="ch-insight-input" rows="3" class="w-full p-3 rounded-lg bg-slate-900 border border-slate-700 text-xs outline-none focus:border-blue-500" placeholder="Summarize the key business insights from your query results...">${escapeHtml(savedInsight)}</textarea>
+          <button onclick="saveChallengeInsight('${ch.id}')" class="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium">Save Insights</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function runChallengeTask(chId, taskId, evaluate) {
+  const ch = CHALLENGES.find(c => c.id === chId);
+  const task = ch.tasks.find(t => t.id === taskId);
+  const sql = document.getElementById('ch-editor').value;
+  const out = document.getElementById('ch-output');
+  if (!evaluate) {
+    out.innerHTML = renderResultTable(executeSql(ch.db, sql, true), true);
+    return;
+  }
+  const ev = evaluateQuery({ db: ch.db, solutionSql: task.solutionSql, marks: 10, orderMatters: false }, sql);
+  const passed = ev.status === 'correct';
+  STATE.challengeTasks[`${chId}:${taskId}`] = { passed, sql };
+  if (passed) logActivity('challenge', `Solved Challenge Task`, `${ch.title} — ${task.title}`);
+  saveState();
+  out.innerHTML = `<div class="p-3 rounded-lg mb-2 text-xs font-medium border ${passed ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-rose-500/15 border-rose-500/30 text-rose-300'}">${passed ? '✓ Task Verified! Results match expected business output.' : ev.feedback.join(' ')}</div>` + renderResultTable(ev.userRes, true);
+  if (passed) showToast('Business task verified!', 'success');
+}
+
+function saveChallengeInsight(chId) {
+  STATE.challengeInsights[chId] = document.getElementById('ch-insight-input').value;
+  logActivity('challenge', 'Saved Business Insight', CHALLENGES.find(c => c.id === chId).title);
+  saveState();
+  showToast('Business insights saved!', 'success');
+}
+
+// ==================== PAGE 9: INTERVIEW PREPARATION ====================
+function renderInterview(el) {
+  const interviewQs = QUESTIONS.filter(q => q.level === 5);
+  const cats = [
+    'A. Entry-Level SQL Interview Questions',
+    'B. Intermediate SQL Interview Questions',
+    'C. Advanced SQL Interview Questions',
+    'D. Real-World Business Case Studies',
+    'E. Company-Style SQL Challenges'
+  ];
+  const faqLevels = ['All', 'Beginner', 'Intermediate', 'Advanced', 'Expert'];
+  const faqs = INTERVIEW_FAQ.filter(f => INTERVIEW_FAQ_LEVEL === 'All' || f.level === INTERVIEW_FAQ_LEVEL);
+
+  el.innerHTML = `
+    <div class="space-y-5">
+      <div class="rounded-2xl p-5 bg-gradient-to-r from-rose-600/20 via-purple-600/15 to-slate-900 border border-rose-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <div class="text-xs font-semibold text-rose-400 uppercase">Level 5 • Career Readiness</div>
+          <h2 class="text-xl font-bold mt-0.5">SQL Interview Preparation Hub</h2>
+          <p class="text-xs text-slate-300 mt-1">Study conceptual interview questions with code examples (Beginner → Expert), solve coding challenges across 8 domains, and take timed mock rounds.</p>
+        </div>
+        <div class="flex flex-wrap gap-2 shrink-0">
+          <button onclick="openTopic('int-m1')" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold">Read Interview Playbook</button>
+          <button onclick="startAssessment('SQL Interview Assessment')" class="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold">F. Timed Interview Test →</button>
+        </div>
+      </div>
+
+      <!-- Conceptual Interview Q&A Bank -->
+      <div class="card-surface rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-purple-300">Frequently Asked SQL Interview Questions (With Clear Answers & Runnable Examples)</h3>
+            <p class="text-xs text-slate-400 mt-0.5">Filter by difficulty to review the core concepts interviewers ask most often.</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            ${faqLevels.map(lv => `<button onclick="INTERVIEW_FAQ_LEVEL='${lv}';renderCurrentPage()" class="px-2.5 py-1 rounded-lg text-xs font-medium border ${INTERVIEW_FAQ_LEVEL === lv ? 'bg-purple-600 text-white border-purple-500' : 'bg-slate-900 border-slate-700 text-slate-300'}">${lv}</button>`).join('')}
+          </div>
+        </div>
+        <div class="space-y-3">
+          ${faqs.map((item, i) => `
+            <details ${i < 2 ? 'open' : ''} class="rounded-xl bg-slate-900/60 border border-slate-800 overflow-hidden group">
+              <summary class="px-4 py-3 cursor-pointer text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 hover:bg-slate-800/40 select-none">
+                <span class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-500/15 text-purple-300">${item.level}</span>
+                  <span>${escapeHtml(item.q)}</span>
+                </span>
+                <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 shrink-0 transition-transform group-open:rotate-180"></i>
+              </summary>
+              <div class="px-4 pb-4 pt-2 border-t border-slate-800/70 space-y-2.5">
+                <p class="text-xs text-slate-300 leading-relaxed">${escapeHtml(item.a)}</p>
+                ${item.sql ? renderCodeBlock(item.sql, 'SQLite Example', `<button onclick="tryInPlayground(this.getAttribute('data-sql'), 'shop_db')" data-sql="${escapeAttr(item.sql)}" class="px-2.5 py-1 rounded bg-blue-600/25 hover:bg-blue-600/45 text-blue-300 text-[11px]">Run in Playground →</button>`) : ''}
+              </div>
+            </details>`).join('')}
+        </div>
+      </div>
+
+      ${cats.map(cat => {
+        const list = interviewQs.filter(q => q.interviewCat === cat);
+        return `<div class="card-surface rounded-xl p-5 space-y-3">
+          <h3 class="text-sm font-bold text-blue-300">${cat}</h3>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            ${list.map(q => {
+              const r = STATE.questionResults[q.id];
+              return `<div class="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex flex-col justify-between gap-2.5">
+                <div>
+                  <div class="flex items-center justify-between text-[11px] mb-1">
+                    <span class="text-purple-400 font-medium">${escapeHtml(q.domain)}</span>
+                    ${r?.status === 'correct' ? '<span class="text-emerald-400 font-semibold">✓ Solved</span>' : `<span class="text-slate-500">${q.marks} pts</span>`}
+                  </div>
+                  <div class="font-semibold text-sm">${escapeHtml(q.title)}</div>
+                  <p class="text-xs text-slate-400 mt-1">${escapeHtml(q.context)}</p>
+                </div>
+                <button onclick="openQuestion('${q.id}')" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium self-start">Solve Interview Problem →</button>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>`;
+      }).join('')}
+    </div>`;
+}
+
+// ==================== PAGE 10: INTELLIGENT SELF ASSESSMENT ====================
+function startAssessmentByLevel(lvl) {
+  const names = { 1: 'Beginner Assessment', 2: 'Intermediate Assessment', 3: 'Advanced Assessment', 4: 'Expert Assessment', 5: 'SQL Interview Assessment' };
+  startAssessment(names[lvl] || 'Beginner Assessment');
+}
+function startAssessmentByDomain(dbId) {
+  startAssessment(`Domain Assessment: ${DATABASES[dbId].name}`, dbId);
+}
+
+function startAssessment(category, domainDb = null) {
+  let pool = [];
+  if (category === 'Beginner Assessment') pool = QUESTIONS.filter(q => q.level === 1).slice(0, 5);
+  else if (category === 'Intermediate Assessment') pool = QUESTIONS.filter(q => q.level === 2).slice(0, 5);
+  else if (category === 'Advanced Assessment') pool = QUESTIONS.filter(q => q.level === 3).slice(0, 5);
+  else if (category === 'Expert Assessment') pool = QUESTIONS.filter(q => q.level === 4).slice(0, 5);
+  else if (category === 'SQL Interview Assessment') pool = QUESTIONS.filter(q => q.level === 5).slice(0, 5);
+  else if (category === 'Business Query Assessment') pool = QUESTIONS.filter(q => q.level >= 2 && q.db !== 'shop_db').slice(0, 5);
+  else if (domainDb) pool = QUESTIONS.filter(q => q.db === domainDb).slice(0, 5);
+  else pool = [QUESTIONS[0], QUESTIONS[4], QUESTIONS[10], QUESTIONS[16], QUESTIONS[21], QUESTIONS[26], QUESTIONS[30], QUESTIONS[42]];
+
+  if (ASSESS_SESSION?.timerInt) clearInterval(ASSESS_SESSION.timerInt);
+  ASSESS_SESSION = {
+    category, questions: pool, idx: 0, answers: {}, startTime: Date.now(),
+    durationSec: pool.length * 180, finishedReport: null, timerInt: null
+  };
+  ASSESS_SESSION.timerInt = setInterval(() => {
+    const tEl = document.getElementById('assess-timer');
+    if (!tEl || !ASSESS_SESSION || ASSESS_SESSION.finishedReport) { clearInterval(ASSESS_SESSION?.timerInt); return; }
+    const elapsed = Math.floor((Date.now() - ASSESS_SESSION.startTime) / 1000);
+    const left = Math.max(0, ASSESS_SESSION.durationSec - elapsed);
+    const mins = String(Math.floor(left / 60)).padStart(2, '0');
+    const secs = String(left % 60).padStart(2, '0');
+    tEl.textContent = `${mins}:${secs}`;
+    if (left === 0) finishAssessment();
+  }, 1000);
+  navigate('assessment');
+}
+
+function renderAssessment(el) {
+  if (ASSESS_SESSION && ASSESS_SESSION.finishedReport) {
+    renderAssessmentReport(el, ASSESS_SESSION.finishedReport);
+    return;
+  }
+  if (ASSESS_SESSION) {
+    renderAssessmentRunner(el);
+    return;
+  }
+
+  const categories = [
+    { name: 'Beginner Assessment', desc: '5 questions • Level 1 SELECT, WHERE, DISTINCT, ORDER BY', badge: '15 min' },
+    { name: 'Intermediate Assessment', desc: '5 questions • Level 2 GROUP BY, HAVING, Joins', badge: '15 min' },
+    { name: 'Advanced Assessment', desc: '5 questions • Level 3 Subqueries, CTEs, ETL', badge: '15 min' },
+    { name: 'Expert Assessment', desc: '5 questions • Level 4 Window Functions & Recursive CTEs', badge: '15 min' },
+    { name: 'SQL Interview Assessment', desc: '5 questions • Level 5 Real-world interview problems', badge: '15 min' },
+    { name: 'Business Query Assessment', desc: '5 questions • Multi-domain executive KPIs', badge: '15 min' },
+    { name: 'Full SQL Mock Test', desc: '8 questions • Comprehensive Level 1 → Level 5 evaluation', badge: '24 min' }
+  ];
+
+  el.innerHTML = `
+    <div class="space-y-5">
+      <div class="card-surface rounded-xl p-5">
+        <h2 class="text-lg font-bold">Intelligent SQL Self-Assessment</h2>
+        <p class="text-xs text-slate-400 mt-1">Write and execute real SQL queries under timed conditions. Your answers are auto-evaluated against SQLite 3 WASM to generate a verified skill classification and personalized study plan.</p>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 mt-4">
+          ${categories.map(c => `
+            <div class="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex flex-col justify-between gap-3">
+              <div>
+                <div class="flex items-center justify-between"><span class="font-semibold text-sm">${c.name}</span><span class="text-[10px] px-2 py-0.5 rounded bg-blue-500/15 text-blue-400">${c.badge}</span></div>
+                <p class="text-xs text-slate-400 mt-1">${c.desc}</p>
+              </div>
+              <button onclick="startAssessment('${c.name}')" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">Start Assessment</button>
+            </div>`).join('')}
+        </div>
+      </div>
+
+      ${STATE.assessments.length ? `
+        <div class="card-surface rounded-xl p-5 space-y-3">
+          <h3 class="text-sm font-semibold">Past Assessment Reports</h3>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs border-collapse">
+              <thead><tr class="border-b border-slate-800 text-slate-400"><th class="py-2">Assessment</th><th class="py-2">Date</th><th class="py-2">Score</th><th class="py-2">Accuracy</th><th class="py-2">Skill Level</th></tr></thead>
+              <tbody class="divide-y divide-slate-800">
+                ${STATE.assessments.slice().reverse().map(a => `<tr>
+                  <td class="py-2.5 font-medium">${escapeHtml(a.category)}</td>
+                  <td class="py-2.5 text-slate-400">${a.date}</td>
+                  <td class="py-2.5 font-mono">${a.score}/${a.maxMarks}</td>
+                  <td class="py-2.5 font-mono font-semibold ${a.pct >= 75 ? 'text-emerald-400' : a.pct >= 50 ? 'text-amber-400' : 'text-rose-400'}">${a.pct}%</td>
+                  <td class="py-2.5">${a.skillLabel}</td>
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>` : ''}
+    </div>`;
+}
+
+function renderAssessmentRunner(el) {
+  const s = ASSESS_SESSION;
+  const q = s.questions[s.idx];
+  const savedSql = s.answers[q.id]?.sql || '';
+  const elapsed = Math.floor((Date.now() - s.startTime) / 1000);
+  const left = Math.max(0, s.durationSec - elapsed);
+  const timeStr = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+
+  el.innerHTML = `
+    <div class="space-y-4">
+      <div class="card-surface rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="text-xs text-purple-400 font-semibold">${escapeHtml(s.category)}</div>
+          <div class="text-sm font-bold">Question ${s.idx + 1} of ${s.questions.length}: ${escapeHtml(q.title)}</div>
+        </div>
+        <div class="flex items-center gap-3">
+          <span class="px-3 py-1 rounded-lg bg-slate-900 border border-slate-700 font-mono text-sm text-amber-400" id="assess-timer">${timeStr}</span>
+          <button onclick="openConfirmModal('Finish Assessment?','Submit all your answers now and generate your performance report?', finishAssessment)" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Finish & Grade</button>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap gap-1.5">
+        ${s.questions.map((item, i) => `<button onclick="saveCurrentAssessSql();ASSESS_SESSION.idx=${i};renderCurrentPage()" class="w-8 h-8 rounded-lg text-xs font-semibold border ${i === s.idx ? 'bg-blue-600 text-white border-blue-500' : s.answers[item.id]?.sql ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-slate-900 border-slate-700 text-slate-400'}">${i + 1}</button>`).join('')}
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-5 card-surface rounded-xl p-4 space-y-2.5">
+          <div class="text-xs text-slate-400">DB: <strong>${escapeHtml(DATABASES[q.db].name)}</strong> • Topic: ${escapeHtml(q.topic)} • ${q.marks} Marks</div>
+          <div class="p-3 rounded-lg bg-slate-900/70 border border-slate-800 text-sm">${escapeHtml(q.statement)}</div>
+          <div class="text-xs text-slate-400"><strong>Tables:</strong> ${q.tables.join(', ') || 'None'}</div>
+          <div class="text-xs text-amber-300/90"><strong>Constraints:</strong> ${escapeHtml(q.constraints)}</div>
+        </div>
+        <div class="lg:col-span-7 space-y-3">
+          <div class="card-surface rounded-xl overflow-hidden">
+            <div class="px-3 py-2 bg-slate-900/70 border-b border-slate-800 flex items-center justify-between">
+              <span class="text-xs font-mono text-slate-400">SQLite 3 WASM Editor</span>
+              <button onclick="runAssessPreview()" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium">Test Run</button>
+            </div>
+            <textarea id="assess-editor" rows="8" spellcheck="false" class="w-full bg-slate-950 text-slate-100 font-mono text-xs p-3 outline-none resize-y" placeholder="-- Write your SQL query...">${escapeHtml(savedSql)}</textarea>
+          </div>
+          <div id="assess-run-out"></div>
+          <div class="flex justify-between">
+            <button ${s.idx === 0 ? 'disabled' : ''} onclick="saveCurrentAssessSql();ASSESS_SESSION.idx--;renderCurrentPage()" class="px-4 py-2 rounded-lg bg-slate-800 disabled:opacity-40 text-xs">← Previous</button>
+            ${s.idx < s.questions.length - 1
+              ? `<button onclick="saveCurrentAssessSql();ASSESS_SESSION.idx++;renderCurrentPage()" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">Save & Next →</button>`
+              : `<button onclick="finishAssessment()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Submit Full Assessment ✓</button>`}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function saveCurrentAssessSql() {
+  if (!ASSESS_SESSION) return;
+  const ed = document.getElementById('assess-editor');
+  if (!ed) return;
+  const q = ASSESS_SESSION.questions[ASSESS_SESSION.idx];
+  ASSESS_SESSION.answers[q.id] = { sql: ed.value };
+}
+
+function runAssessPreview() {
+  saveCurrentAssessSql();
+  const q = ASSESS_SESSION.questions[ASSESS_SESSION.idx];
+  const res = executeSql(q.db, ASSESS_SESSION.answers[q.id].sql, true);
+  document.getElementById('assess-run-out').innerHTML = renderResultTable(res, true);
+}
+
+function finishAssessment() {
+  saveCurrentAssessSql();
+  if (ASSESS_SESSION.timerInt) clearInterval(ASSESS_SESSION.timerInt);
+  const s = ASSESS_SESSION;
+  let totalMarks = 0, obtained = 0, attempted = 0, correct = 0, incorrect = 0;
+  const topicPerf = {};
+  const details = s.questions.map(q => {
+    totalMarks += q.marks;
+    const sql = (s.answers[q.id]?.sql || '').trim();
+    let ev = { status: 'unanswered', score: 0, maxMarks: q.marks, feedback: ['Unanswered'] };
+    if (sql) {
+      attempted++;
+      ev = evaluateQuery(q, sql);
+      if (ev.status === 'correct') correct++; else incorrect++;
+      obtained += ev.score;
+    }
+    if (!topicPerf[q.topic]) topicPerf[q.topic] = { score: 0, max: 0 };
+    topicPerf[q.topic].score += ev.score;
+    topicPerf[q.topic].max += q.marks;
+    return { q, sql, ev };
+  });
+
+  const pct = totalMarks ? Math.round((obtained / totalMarks) * 100) : 0;
+  const skillLabel = classifySkill(pct);
+  const timeSec = Math.max(1, Math.floor((Date.now() - s.startTime) / 1000));
+  const weakTopics = Object.entries(topicPerf).filter(([, v]) => (v.score / v.max) < 0.7).map(([k]) => k);
+  const strongTopics = Object.entries(topicPerf).filter(([, v]) => (v.score / v.max) >= 0.75).map(([k]) => k);
+  const feedbackMsg = weakTopics.length
+    ? `Your performance in ${strongTopics.length ? strongTopics.join(', ') : 'attempted topics'} shows progress, while ${weakTopics.join(', ')} needs targeted practice. Review the matching Learn SQL modules and complete those topic practice sets before retaking.`
+    : `Excellent work! Your accuracy across ${Object.keys(topicPerf).join(', ')} is strong. You are ready to advance to the next difficulty level or business case challenges.`;
+
+  const report = {
+    id: 'asm_' + Date.now(), category: s.category, date: new Date().toLocaleDateString(),
+    totalQuestions: s.questions.length, attempted, correct, incorrect, unanswered: s.questions.length - attempted,
+    score: obtained, maxMarks: totalMarks, pct, timeSec, skillLabel, topicPerf, weakTopics, feedbackMsg, details
+  };
+  STATE.assessments.push(report);
+  logActivity('assessment', `Completed ${s.category}`, `Score: ${pct}% (${obtained}/${totalMarks})`);
+  saveState();
+  ASSESS_SESSION.finishedReport = report;
+  renderCurrentPage();
+}
+
+function renderAssessmentReport(el, r) {
+  el.innerHTML = `
+    <div class="space-y-5">
+      <div class="card-surface rounded-2xl p-6 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="text-xs text-blue-400 font-semibold uppercase">Assessment Report</div>
+            <h2 class="text-2xl font-bold mt-0.5">${escapeHtml(r.category)}</h2>
+          </div>
+          <button onclick="ASSESS_SESSION=null;renderCurrentPage()" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">Back to Assessments</button>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          ${kpiCard('Accuracy', `${r.pct}%`, 'percent', r.pct >= 75 ? 'emerald' : 'amber')}
+          ${kpiCard('Marks Obtained', `${r.score}/${r.maxMarks}`, 'award', 'blue')}
+          ${kpiCard('Correct / Wrong', `${r.correct} / ${r.incorrect}`, 'check-circle-2', 'purple')}
+          ${kpiCard('Time Taken', `${Math.floor(r.timeSec / 60)}m ${r.timeSec % 60}s`, 'clock', 'rose')}
+        </div>
+        <div class="p-4 rounded-xl bg-purple-500/10 border border-purple-500/30 space-y-1">
+          <div class="text-sm font-bold text-purple-300">Skill Classification: ${r.skillLabel}</div>
+          <p class="text-xs text-slate-300 leading-relaxed">${escapeHtml(r.feedbackMsg)}</p>
+        </div>
+      </div>
+
+      <div class="card-surface rounded-xl p-5 space-y-3">
+        <h3 class="text-sm font-semibold">Question-by-Question Evaluation</h3>
+        <div class="space-y-2.5">
+          ${r.details.map((d, i) => `
+            <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1.5">
+              <div class="flex items-center justify-between text-xs font-semibold">
+                <span>${i + 1}. ${escapeHtml(d.q.title)}</span>
+                <span class="${d.ev.status === 'correct' ? 'text-emerald-400' : d.ev.status === 'partial' ? 'text-amber-400' : 'text-rose-400'}">${d.ev.status.toUpperCase()} (${d.ev.score}/${d.ev.maxMarks})</span>
+              </div>
+              <div class="text-xs text-slate-400">${escapeHtml(d.ev.feedback.join(' '))}</div>
+            </div>`).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+
+// ==================== PAGE 11: MY PROGRESS ====================
+function renderProgress(el) {
+  const m = computeMetrics();
+  const mins = Math.max(1, Math.round(STATE.secondsSpent / 60));
+
+  el.innerHTML = `
+    <div class="space-y-5">
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        ${kpiCard('Topics Completed', `${m.completedTopics}/${m.totalTopics}`, 'book-open', 'blue')}
+        ${kpiCard('Questions Solved', `${m.correct}/${m.totalQuestions}`, 'check-circle-2', 'emerald')}
+        ${kpiCard('Overall Accuracy', `${m.accuracy}%`, 'target', 'purple')}
+        ${kpiCard('Active Learning Time', `${mins} min`, 'clock', 'amber')}
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="card-surface rounded-xl p-4">
+          <h3 class="text-sm font-semibold mb-3">Domain-Wise Accuracy (%)</h3>
+          <div class="relative h-60"><canvas id="prog-chart-domain"></canvas></div>
+        </div>
+        <div class="card-surface rounded-xl p-4">
+          <h3 class="text-sm font-semibold mb-3">Topic Mastery Overview (%)</h3>
+          <div class="relative h-60"><canvas id="prog-chart-topic"></canvas></div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div class="card-surface rounded-xl p-4 space-y-2">
+          <h3 class="text-sm font-semibold text-emerald-400">My Strong Areas</h3>
+          ${m.strongTopics.length ? m.strongTopics.map(s => `<div class="flex justify-between text-xs p-2 rounded bg-emerald-500/10"><span>${s.topic}</span><span class="font-mono text-emerald-400">${s.acc}%</span></div>`).join('') : '<p class="text-xs text-slate-400">Solve questions with ≥75% accuracy to unlock Strong Areas.</p>'}
+        </div>
+        <div class="card-surface rounded-xl p-4 space-y-2">
+          <h3 class="text-sm font-semibold text-amber-400">My Weak Areas</h3>
+          ${m.weakTopics.length ? m.weakTopics.map(w => `<div class="flex justify-between text-xs p-2 rounded bg-amber-500/10"><span>${w.topic}</span><span class="font-mono text-amber-400">${w.acc}%</span></div>`).join('') : '<p class="text-xs text-slate-400">No weak areas detected yet.</p>'}
+        </div>
+        <div class="card-surface rounded-xl p-4 space-y-2">
+          <h3 class="text-sm font-semibold text-blue-400">Bookmarked Questions (${STATE.bookmarkedQuestions.length})</h3>
+          ${STATE.bookmarkedQuestions.length ? STATE.bookmarkedQuestions.map(qid => {
+            const q = QUESTIONS.find(x => x.id === qid);
+            return q ? `<button onclick="openQuestion('${qid}')" class="w-full text-left text-xs p-2 rounded bg-slate-900/60 hover:bg-slate-800 block">${escapeHtml(q.title)} →</button>` : '';
+          }).join('') : '<p class="text-xs text-slate-400">Bookmark tricky questions from the Practice Pad to review them here.</p>'}
+        </div>
+      </div>
+    </div>`;
+
+  if (window.Chart) {
+    const textColor = STATE.theme === 'light' ? '#334155' : '#94a3b8';
+    const gridColor = STATE.theme === 'light' ? 'rgba(148,163,184,0.2)' : 'rgba(148,163,184,0.12)';
+    const dLabels = Object.keys(m.domainStats);
+    const dVals = dLabels.map(d => m.domainStats[d].attempted ? Math.round((m.domainStats[d].correct / m.domainStats[d].attempted) * 100) : 0);
+    CHARTS.pr1 = new Chart(document.getElementById('prog-chart-domain'), {
+      type: 'bar', data: { labels: dLabels, datasets: [{ label: 'Accuracy %', data: dVals, backgroundColor: '#3b82f6', borderRadius: 6 }] },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { display: false } } }
+    });
+    const tLabels = Object.keys(m.topicStats);
+    const tVals = tLabels.map(t => m.topicStats[t].attempted ? Math.round((m.topicStats[t].correct / m.topicStats[t].attempted) * 100) : 0);
+    CHARTS.pr2 = new Chart(document.getElementById('prog-chart-topic'), {
+      type: 'bar', data: { labels: tLabels, datasets: [{ label: 'Accuracy %', data: tVals, backgroundColor: '#10b981', borderRadius: 6 }] },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { display: false } } }
+    });
+  }
+}
+
+// ==================== PAGE 12: SQL RESOURCES ====================
+function downloadFile(filename, content, mime = 'text/plain') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(`Downloaded ${filename}`, 'success');
+}
+
+function renderResources(el) {
+  const cheatSheets = [
+    { title: 'SQL Day 1 Cheat Sheet (Krish PPTX)', file: 'sql_day1_cheatsheet.txt', body: "SQL DAY 1 CHEAT SHEET (Data _Analysis_Day1.pptx, Slide 38)\n=====================================================\nCreate a database: CREATE DATABASE shop_db;\nUse it:            USE shop_db;\nCreate a table:    CREATE TABLE t (col INT PRIMARY KEY, ...);\nInsert one row:    INSERT INTO t (c1, c2) VALUES (v1, v2);\nInsert many rows:  INSERT INTO t VALUES (...), (...);\nAll columns:       SELECT * FROM t;\nAliases:           SELECT c1 AS x, c2 FROM t;\nUnique values:     SELECT DISTINCT c1 FROM t;\nInspect (MySQL):   SHOW TABLES; DESCRIBE t;\n" },
+    { title: 'SQL Day 2 Cheat Sheet (Krish PPTX)', file: 'sql_day2_cheatsheet.txt', body: "SQL DAY 2 CHEAT SHEET (Data_Analysis_Day2.pptx, Slide 41)\n=====================================================\nFilter rows:   SELECT * FROM t WHERE col = value;\nCombine:       WHERE a = 1 AND (b = 2 OR c = 3);\nList:          WHERE col IN ('x', 'y');\nRange:         WHERE col BETWEEN 10 AND 20;\nPattern:       WHERE col LIKE 'Lap%';\nMissing NULL:  WHERE col IS NULL; / IS NOT NULL;\nSort:          ORDER BY col DESC LIMIT 5;\nUpdate safely: UPDATE t SET col = v WHERE condition;\nAdd column:    ALTER TABLE t ADD COLUMN c datatype;\nRename column: ALTER TABLE t RENAME COLUMN c TO d;\nDrop column:   ALTER TABLE t DROP COLUMN c;\n" },
+    { title: 'SQL Day 3 Cheat Sheet (Krish PPTX)', file: 'sql_day3_cheatsheet.txt', body: "SQL DAY 3 CHEAT SHEET (Data_Analysis_Day3.pptx, Slide 44)\n=====================================================\nCount rows:      SELECT COUNT(*) FROM t;\nAggregates:      SELECT SUM(c), AVG(c), MIN(c), MAX(c) FROM t;\nGroup:           SELECT c, COUNT(*) FROM t GROUP BY c;\nFilter groups:   ... GROUP BY c HAVING COUNT(*) > 1;\nText cleaning:   UPPER(c), LOWER(c), TRIM(c), LENGTH(c)\nJoin/cut/fix:    CONCAT(a, b), SUBSTRING(c, 1, 3), REPLACE(c, old, new)\nDates (MySQL):   YEAR(d), MONTH(d), DAY(d), DATEDIFF(a, b), DATE_FORMAT(d, '%d-%b-%Y'), STR_TO_DATE(c, '%d-%m-%Y')\nOrder of work:   FROM -> WHERE -> GROUP BY -> HAVING -> SELECT -> ORDER BY\n" },
+    { title: 'SQL Day 4 Cheat Sheet (Krish PPTX)', file: 'sql_day4_cheatsheet.txt', body: "SQL DAY 4 CHEAT SHEET (Data_Analysis_Day4.pptx, Slide 34)\n=====================================================\nINNER JOIN:        FROM a INNER JOIN b ON a.id = b.a_id\nLEFT JOIN:         FROM a LEFT JOIN b ON a.id = b.a_id\nRIGHT JOIN:        FROM b RIGHT JOIN a ON a.id = b.a_id\nNo match pattern:  LEFT JOIN b ... WHERE b.id IS NULL\nThree tables:      FROM a JOIN b ON ... JOIN c ON ...\nCount incl. zero:  COUNT(o.order_id) after LEFT JOIN (NOT COUNT(*))\n" },
+    { title: 'SQL Day 5 Cheat Sheet (Krish PPTX)', file: 'sql_day5_cheatsheet.txt', body: "SQL DAY 5 CHEAT SHEET (Data_Analysis_Day5.pptx, Slide 37)\n=====================================================\nScalar subquery:     WHERE col > (SELECT AVG(col) FROM t)\nList subquery:       WHERE col IN (SELECT col FROM t2)\nExclude (watch NULL):WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.id = t.id)\nCorrelated subquery: WHERE t.col > (SELECT AVG(t2.col) FROM t t2 WHERE t2.g = t.g)\nOne CTE:             WITH name AS (SELECT ...) SELECT ... FROM name;\nTwo CTEs:            WITH a AS (...), b AS (SELECT ... FROM a) SELECT ... FROM b;\nAvoid fan-out count: COUNT(DISTINCT o.order_id)\n" },
+    { title: 'Window Functions & Interview Prep Notes', file: 'sql_interview_window_notes.txt', body: "SUPPLEMENTARY WINDOW FUNCTIONS & INTERVIEW NOTES\n================================================\nROW_NUMBER() OVER (PARTITION BY g ORDER BY x DESC) -> 1, 2, 3, 4\nRANK()       OVER (PARTITION BY g ORDER BY x DESC) -> 1, 2, 2, 4\nDENSE_RANK() OVER (PARTITION BY g ORDER BY x DESC) -> 1, 2, 2, 3\nLAG(val, 1)  OVER (ORDER BY dt) -> previous row value\nLEAD(val, 1) OVER (ORDER BY dt) -> next row value\nRunning Sum: SUM(val) OVER (ORDER BY dt)\nMoving Avg:  AVG(val) OVER (ORDER BY dt ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)\n" }
+  ];
+
+  el.innerHTML = `
+    <div class="space-y-5">
+      <div class="card-surface rounded-xl p-5 space-y-3">
+        <h2 class="text-lg font-bold">Uploaded Course Materials (Krish's 5-Day SQL Series)</h2>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          ${[
+            { f: 'Data _Analysis_Day1.pptx', s: '43 Slides', t: 'Intro, CREATE, INSERT, SELECT', id: 'day1-m1' },
+            { f: 'Data_Analysis_Day2.pptx', s: '46 Slides', t: 'WHERE, ORDER BY, UPDATE, ALTER', id: 'day2-m1' },
+            { f: 'Data_Analysis_Day3.pptx', s: '49 Slides', t: 'Aggregates, Strings, Dates, ETL', id: 'day3-m1' },
+            { f: 'Data_Analysis_Day4.pptx', s: '39 Slides', t: 'INNER, LEFT, RIGHT & Multi Joins', id: 'day4-m1' },
+            { f: 'Data_Analysis_Day5.pptx', s: '42 Slides', t: 'Subqueries, Correlated & CTEs', id: 'day5-m1' }
+          ].map(p => `<div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1.5">
+            <div class="text-[10px] text-emerald-400 font-semibold">${p.s}</div>
+            <div class="text-xs font-mono font-semibold truncate" title="${p.f}">${p.f}</div>
+            <div class="text-xs text-slate-400">${p.t}</div>
+            <button onclick="openTopic('${p.id}')" class="text-xs text-blue-400 hover:underline pt-1 inline-block">Open Module →</button>
+          </div>`).join('')}
+        </div>
+      </div>
+
+      <div class="card-surface rounded-xl p-5 space-y-3">
+        <h3 class="text-sm font-bold">Downloadable SQL Cheat Sheets & Interview Notes</h3>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          ${cheatSheets.map((cs, i) => `<div class="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between gap-2">
+            <div><div class="text-sm font-semibold">${cs.title}</div><div class="text-[11px] text-slate-400 font-mono">${cs.file}</div></div>
+            <button onclick="downloadCheatSheet(${i})" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium shrink-0">Download</button>
+          </div>`).join('')}
+        </div>
+      </div>
+
+      <div class="card-surface rounded-xl p-5 space-y-3">
+        <h3 class="text-sm font-bold">Download Practice Database SQL Scripts (.sql)</h3>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          ${Object.values(DATABASES).map(d => `<div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between gap-2">
+            <div><div class="text-xs font-semibold">${escapeHtml(d.name)}</div><div class="text-[11px] font-mono text-slate-400">${d.id}.sql</div></div>
+            <button onclick="downloadFile('${d.id}.sql', DATABASES['${d.id}'].sql)" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium shrink-0">Download .sql</button>
+          </div>`).join('')}
+        </div>
+      </div>
+    </div>`;
+  window._CHEAT_SHEETS = cheatSheets;
+}
+
+function downloadCheatSheet(i) {
+  const cs = window._CHEAT_SHEETS[i];
+  if (cs) downloadFile(cs.file, cs.body);
+}
+
+// ==================== PAGE 13: SETTINGS, EXCEL RECORDS & ACCOUNT ====================
+function renderSettings(el) {
+  const activeUser = USERS[CURRENT_USER] || {};
+  const displaySignups = SERVER_SIGNUPS_CACHE.length
+    ? SERVER_SIGNUPS_CACHE
+    : Object.values(USERS).map(u => ({
+        id: u.id, name: u.name, email: u.email || '', phone: u.phone || '', created_at: u.createdAt || ''
+      }));
+
+  el.innerHTML = `
+    <div class="max-w-4xl space-y-5">
+      <div class="card-surface rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-lg font-bold">My Learner Account</h2>
+            <p class="text-xs text-slate-400">Signed in to KQube Learning Lab. Your learning progress is saved to this account.</p>
+          </div>
+          <button onclick="logoutUser()" class="px-4 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center gap-1.5">
+            <i data-lucide="log-out" class="w-3.5 h-3.5"></i> Log Out / Switch Account
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800">
+            <div class="text-[11px] text-slate-400">Username / Full Name</div>
+            <div class="text-sm font-semibold mt-0.5">${escapeHtml(activeUser.name || 'Learner')}</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800">
+            <div class="text-[11px] text-slate-400">Email Address</div>
+            <div class="text-sm font-mono mt-0.5">${escapeHtml(activeUser.email || 'Not provided')}</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800">
+            <div class="text-[11px] text-slate-400">Phone Number</div>
+            <div class="text-sm font-mono mt-0.5">${escapeHtml(activeUser.phone || 'Not provided')}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Excel Sign-Up Records -->
+      <div class="card-surface rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-bold flex items-center gap-2"><i data-lucide="file-spreadsheet" class="w-4 h-4 text-emerald-400"></i> Sign-Up Records (Saved to Excel: signups.xlsx)</h3>
+            <p class="text-xs text-slate-400 mt-0.5">${SERVER_API_AVAILABLE ? 'Automatically synced to signups.xlsx & signups.csv on the server.' : 'Stored in browser & downloadable anytime as a real .xlsx Excel workbook.'}</p>
+          </div>
+          <button onclick="downloadSignupsExcel()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5">
+            <i data-lucide="download" class="w-3.5 h-3.5"></i> Download Excel (.xlsx)
+          </button>
+        </div>
+
+        <div class="overflow-x-auto rounded-lg border border-slate-800">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="bg-slate-800/80 text-slate-200 border-b border-slate-700">
+                <th class="p-2.5">Full Name / Username</th>
+                <th class="p-2.5">Email</th>
+                <th class="p-2.5">Phone Number</th>
+                <th class="p-2.5">Signed Up At</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800">
+              ${displaySignups.length ? displaySignups.map(u => `
+                <tr class="hover:bg-slate-800/40">
+                  <td class="p-2.5 font-medium">${escapeHtml(u.name)}</td>
+                  <td class="p-2.5 font-mono text-slate-300">${escapeHtml(u.email || '—')}</td>
+                  <td class="p-2.5 font-mono text-slate-300">${escapeHtml(u.phone || '—')}</td>
+                  <td class="p-2.5 text-slate-400">${escapeHtml(u.created_at || '—')}</td>
+                </tr>`).join('') : '<tr><td colspan="4" class="p-3 text-slate-400">No sign-up records found yet.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card-surface rounded-xl p-5 space-y-4">
+        <h3 class="text-sm font-bold">Appearance & Data Management</h3>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div><div class="text-sm font-medium">Theme Mode</div><div class="text-xs text-slate-400">Switch between Dark Navy Developer Mode and Clean Light Mode.</div></div>
+          <button onclick="toggleTheme()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Current: ${STATE.theme === 'dark' ? 'Dark Mode' : 'Light Mode'}</button>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800">
+          <div><div class="text-sm font-medium">Backup Progress (JSON)</div><div class="text-xs text-slate-400">Download your complete learning, practice, and assessment record.</div></div>
+          <button onclick="downloadFile('kqube_learning_lab_progress.json', JSON.stringify(STATE, null, 2), 'application/json')" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Export Progress JSON</button>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800">
+          <div><div class="text-sm font-medium text-rose-400">Reset Learner Progress</div><div class="text-xs text-slate-400">Clears completed topics, solved questions, and assessment history for the active learner.</div></div>
+          <button onclick="openConfirmModal('Reset Progress?','This will permanently clear all learning progress and scores for the current learner profile.', resetUserProgress)" class="px-4 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 text-rose-400 border border-rose-500/30 text-xs font-semibold">Reset Progress</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function resetUserProgress() {
+  STATE = DEFAULT_PROGRESS();
+  saveState();
+  showToast('Progress reset to clean slate.', 'info');
+  renderCurrentPage();
+}
+
+// ==================== BOOTSTRAP ====================
+window.addEventListener('DOMContentLoaded', () => {
+  loadUserStore();
+  applyTheme();
+  checkServerHealth();
+  initSqlEngine();
+
+  if (IS_AUTHENTICATED && CURRENT_USER) {
+    document.getElementById('auth-screen').classList.add('hidden');
+    document.getElementById('app-shell').classList.remove('hidden');
+    renderSidebar();
+    renderCurrentPage();
+  } else {
+    document.getElementById('app-shell').classList.add('hidden');
+    document.getElementById('auth-screen').classList.remove('hidden');
+    const hasUsers = Object.keys(USERS).length > 0;
+    switchAuthTab(hasUsers ? 'login' : 'signup');
+  }
+
+  if (window.lucide) lucide.createIcons();
+  setInterval(() => {
+    if (IS_AUTHENTICATED) {
+      STATE.secondsSpent = (STATE.secondsSpent || 0) + 10;
+      saveState();
+    }
+  }, 10000);
+});

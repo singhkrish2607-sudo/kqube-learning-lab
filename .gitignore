@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+signups.json
+signups.csv
+signups.xlsx
+.DS_Store
+Thumbs.db
