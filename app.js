@@ -2279,7 +2279,7 @@ function renderResources(el) {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="text-lg font-bold">Uploaded Course Materials (Krish's 5-Day SQL Series)</h2>
-            <p class="text-xs text-slate-400 mt-0.5">Open the interactive lesson or download the original PowerPoint (`.pptx`) deck directly.</p>
+            <p class="text-xs text-slate-400 mt-0.5">Open the interactive lesson or download the original PowerPoint (<code>.pptx</code>) deck directly.</p>
           </div>
           <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">5 PPTX Decks Ready</span>
         </div>
@@ -2303,7 +2303,7 @@ function renderResources(el) {
       <div class="card-surface rounded-xl p-5 space-y-3">
         <div>
           <h3 class="text-sm font-bold">Downloadable SQL Cheat Sheets (PowerPoint PPTX &amp; Study Notes)</h3>
-          <p class="text-xs text-slate-400 mt-0.5">Download each day's uploaded presentation directly as a formatted Cheat Sheet `.pptx` file (plus quick text reference notes).</p>
+          <p class="text-xs text-slate-400 mt-0.5">Download each day's uploaded presentation directly as a formatted Cheat Sheet <code>.pptx</code> file (plus quick text reference notes).</p>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           ${pptDecks.map((p, idx) => `<div class="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex flex-col justify-between gap-3">
