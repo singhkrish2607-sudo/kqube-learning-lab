@@ -2205,43 +2205,136 @@ function downloadFile(filename, content, mime = 'text/plain') {
   showToast(`Downloaded ${filename}`, 'success');
 }
 
+function downloadPptResource(encodedPath, downloadName) {
+  const a = document.createElement('a');
+  a.href = encodedPath;
+  a.download = downloadName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  showToast(`Downloading ${downloadName}`, 'success');
+}
+
 function renderResources(el) {
+  const pptDecks = [
+    {
+      f: 'Data _Analysis_Day1.pptx',
+      path: 'sql%20resources/Data%20_Analysis_Day1.pptx',
+      cheatTitle: 'SQL Day 1 Cheat Sheet (PPTX)',
+      cheatFile: 'SQL_Day1_Cheat_Sheet.pptx',
+      s: '43 Slides',
+      t: 'Intro, CREATE, INSERT, SELECT',
+      id: 'day1-m1'
+    },
+    {
+      f: 'Data_Analysis_Day2.pptx',
+      path: 'sql%20resources/Data_Analysis_Day2.pptx',
+      cheatTitle: 'SQL Day 2 Cheat Sheet (PPTX)',
+      cheatFile: 'SQL_Day2_Cheat_Sheet.pptx',
+      s: '46 Slides',
+      t: 'WHERE, ORDER BY, UPDATE, ALTER',
+      id: 'day2-m1'
+    },
+    {
+      f: 'Data_Analysis_Day3.pptx',
+      path: 'sql%20resources/Data_Analysis_Day3.pptx',
+      cheatTitle: 'SQL Day 3 Cheat Sheet (PPTX)',
+      cheatFile: 'SQL_Day3_Cheat_Sheet.pptx',
+      s: '49 Slides',
+      t: 'Aggregates, Strings, Dates, ETL',
+      id: 'day3-m1'
+    },
+    {
+      f: 'Data_Analysis_Day4.pptx',
+      path: 'sql%20resources/Data_Analysis_Day4.pptx',
+      cheatTitle: 'SQL Day 4 Cheat Sheet (PPTX)',
+      cheatFile: 'SQL_Day4_Cheat_Sheet.pptx',
+      s: '39 Slides',
+      t: 'INNER, LEFT, RIGHT & Multi Joins',
+      id: 'day4-m1'
+    },
+    {
+      f: 'Data_Analysis_Day5.pptx',
+      path: 'sql%20resources/Data_Analysis_Day5.pptx',
+      cheatTitle: 'SQL Day 5 Cheat Sheet (PPTX)',
+      cheatFile: 'SQL_Day5_Cheat_Sheet.pptx',
+      s: '42 Slides',
+      t: 'Subqueries, Correlated & CTEs',
+      id: 'day5-m1'
+    }
+  ];
+
   const cheatSheets = [
-    { title: 'SQL Day 1 Cheat Sheet (Krish PPTX)', file: 'sql_day1_cheatsheet.txt', body: "SQL DAY 1 CHEAT SHEET (Data _Analysis_Day1.pptx, Slide 38)\n=====================================================\nCreate a database: CREATE DATABASE shop_db;\nUse it:            USE shop_db;\nCreate a table:    CREATE TABLE t (col INT PRIMARY KEY, ...);\nInsert one row:    INSERT INTO t (c1, c2) VALUES (v1, v2);\nInsert many rows:  INSERT INTO t VALUES (...), (...);\nAll columns:       SELECT * FROM t;\nAliases:           SELECT c1 AS x, c2 FROM t;\nUnique values:     SELECT DISTINCT c1 FROM t;\nInspect (MySQL):   SHOW TABLES; DESCRIBE t;\n" },
-    { title: 'SQL Day 2 Cheat Sheet (Krish PPTX)', file: 'sql_day2_cheatsheet.txt', body: "SQL DAY 2 CHEAT SHEET (Data_Analysis_Day2.pptx, Slide 41)\n=====================================================\nFilter rows:   SELECT * FROM t WHERE col = value;\nCombine:       WHERE a = 1 AND (b = 2 OR c = 3);\nList:          WHERE col IN ('x', 'y');\nRange:         WHERE col BETWEEN 10 AND 20;\nPattern:       WHERE col LIKE 'Lap%';\nMissing NULL:  WHERE col IS NULL; / IS NOT NULL;\nSort:          ORDER BY col DESC LIMIT 5;\nUpdate safely: UPDATE t SET col = v WHERE condition;\nAdd column:    ALTER TABLE t ADD COLUMN c datatype;\nRename column: ALTER TABLE t RENAME COLUMN c TO d;\nDrop column:   ALTER TABLE t DROP COLUMN c;\n" },
-    { title: 'SQL Day 3 Cheat Sheet (Krish PPTX)', file: 'sql_day3_cheatsheet.txt', body: "SQL DAY 3 CHEAT SHEET (Data_Analysis_Day3.pptx, Slide 44)\n=====================================================\nCount rows:      SELECT COUNT(*) FROM t;\nAggregates:      SELECT SUM(c), AVG(c), MIN(c), MAX(c) FROM t;\nGroup:           SELECT c, COUNT(*) FROM t GROUP BY c;\nFilter groups:   ... GROUP BY c HAVING COUNT(*) > 1;\nText cleaning:   UPPER(c), LOWER(c), TRIM(c), LENGTH(c)\nJoin/cut/fix:    CONCAT(a, b), SUBSTRING(c, 1, 3), REPLACE(c, old, new)\nDates (MySQL):   YEAR(d), MONTH(d), DAY(d), DATEDIFF(a, b), DATE_FORMAT(d, '%d-%b-%Y'), STR_TO_DATE(c, '%d-%m-%Y')\nOrder of work:   FROM -> WHERE -> GROUP BY -> HAVING -> SELECT -> ORDER BY\n" },
-    { title: 'SQL Day 4 Cheat Sheet (Krish PPTX)', file: 'sql_day4_cheatsheet.txt', body: "SQL DAY 4 CHEAT SHEET (Data_Analysis_Day4.pptx, Slide 34)\n=====================================================\nINNER JOIN:        FROM a INNER JOIN b ON a.id = b.a_id\nLEFT JOIN:         FROM a LEFT JOIN b ON a.id = b.a_id\nRIGHT JOIN:        FROM b RIGHT JOIN a ON a.id = b.a_id\nNo match pattern:  LEFT JOIN b ... WHERE b.id IS NULL\nThree tables:      FROM a JOIN b ON ... JOIN c ON ...\nCount incl. zero:  COUNT(o.order_id) after LEFT JOIN (NOT COUNT(*))\n" },
-    { title: 'SQL Day 5 Cheat Sheet (Krish PPTX)', file: 'sql_day5_cheatsheet.txt', body: "SQL DAY 5 CHEAT SHEET (Data_Analysis_Day5.pptx, Slide 37)\n=====================================================\nScalar subquery:     WHERE col > (SELECT AVG(col) FROM t)\nList subquery:       WHERE col IN (SELECT col FROM t2)\nExclude (watch NULL):WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.id = t.id)\nCorrelated subquery: WHERE t.col > (SELECT AVG(t2.col) FROM t t2 WHERE t2.g = t.g)\nOne CTE:             WITH name AS (SELECT ...) SELECT ... FROM name;\nTwo CTEs:            WITH a AS (...), b AS (SELECT ... FROM a) SELECT ... FROM b;\nAvoid fan-out count: COUNT(DISTINCT o.order_id)\n" },
-    { title: 'Window Functions & Interview Prep Notes', file: 'sql_interview_window_notes.txt', body: "SUPPLEMENTARY WINDOW FUNCTIONS & INTERVIEW NOTES\n================================================\nROW_NUMBER() OVER (PARTITION BY g ORDER BY x DESC) -> 1, 2, 3, 4\nRANK()       OVER (PARTITION BY g ORDER BY x DESC) -> 1, 2, 2, 4\nDENSE_RANK() OVER (PARTITION BY g ORDER BY x DESC) -> 1, 2, 2, 3\nLAG(val, 1)  OVER (ORDER BY dt) -> previous row value\nLEAD(val, 1) OVER (ORDER BY dt) -> next row value\nRunning Sum: SUM(val) OVER (ORDER BY dt)\nMoving Avg:  AVG(val) OVER (ORDER BY dt ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)\n" }
+    { title: 'SQL Day 1 Quick Reference (.txt)', file: 'sql_day1_cheatsheet.txt', pptIndex: 0, body: "SQL DAY 1 CHEAT SHEET (Data _Analysis_Day1.pptx, Slide 38)\n=====================================================\nCreate a database: CREATE DATABASE shop_db;\nUse it:            USE shop_db;\nCreate a table:    CREATE TABLE t (col INT PRIMARY KEY, ...);\nInsert one row:    INSERT INTO t (c1, c2) VALUES (v1, v2);\nInsert many rows:  INSERT INTO t VALUES (...), (...);\nAll columns:       SELECT * FROM t;\nAliases:           SELECT c1 AS x, c2 FROM t;\nUnique values:     SELECT DISTINCT c1 FROM t;\nInspect (MySQL):   SHOW TABLES; DESCRIBE t;\n" },
+    { title: 'SQL Day 2 Quick Reference (.txt)', file: 'sql_day2_cheatsheet.txt', pptIndex: 1, body: "SQL DAY 2 CHEAT SHEET (Data_Analysis_Day2.pptx, Slide 41)\n=====================================================\nFilter rows:   SELECT * FROM t WHERE col = value;\nCombine:       WHERE a = 1 AND (b = 2 OR c = 3);\nList:          WHERE col IN ('x', 'y');\nRange:         WHERE col BETWEEN 10 AND 20;\nPattern:       WHERE col LIKE 'Lap%';\nMissing NULL:  WHERE col IS NULL; / IS NOT NULL;\nSort:          ORDER BY col DESC LIMIT 5;\nUpdate safely: UPDATE t SET col = v WHERE condition;\nAdd column:    ALTER TABLE t ADD COLUMN c datatype;\nRename column: ALTER TABLE t RENAME COLUMN c TO d;\nDrop column:   ALTER TABLE t DROP COLUMN c;\n" },
+    { title: 'SQL Day 3 Quick Reference (.txt)', file: 'sql_day3_cheatsheet.txt', pptIndex: 2, body: "SQL DAY 3 CHEAT SHEET (Data_Analysis_Day3.pptx, Slide 44)\n=====================================================\nCount rows:      SELECT COUNT(*) FROM t;\nAggregates:      SELECT SUM(c), AVG(c), MIN(c), MAX(c) FROM t;\nGroup:           SELECT c, COUNT(*) FROM t GROUP BY c;\nFilter groups:   ... GROUP BY c HAVING COUNT(*) > 1;\nText cleaning:   UPPER(c), LOWER(c), TRIM(c), LENGTH(c)\nJoin/cut/fix:    CONCAT(a, b), SUBSTRING(c, 1, 3), REPLACE(c, old, new)\nDates (MySQL):   YEAR(d), MONTH(d), DAY(d), DATEDIFF(a, b), DATE_FORMAT(d, '%d-%b-%Y'), STR_TO_DATE(c, '%d-%m-%Y')\nOrder of work:   FROM -> WHERE -> GROUP BY -> HAVING -> SELECT -> ORDER BY\n" },
+    { title: 'SQL Day 4 Quick Reference (.txt)', file: 'sql_day4_cheatsheet.txt', pptIndex: 3, body: "SQL DAY 4 CHEAT SHEET (Data_Analysis_Day4.pptx, Slide 34)\n=====================================================\nINNER JOIN:        FROM a INNER JOIN b ON a.id = b.a_id\nLEFT JOIN:         FROM a LEFT JOIN b ON a.id = b.a_id\nRIGHT JOIN:        FROM b RIGHT JOIN a ON a.id = b.a_id\nNo match pattern:  LEFT JOIN b ... WHERE b.id IS NULL\nThree tables:      FROM a JOIN b ON ... JOIN c ON ...\nCount incl. zero:  COUNT(o.order_id) after LEFT JOIN (NOT COUNT(*))\n" },
+    { title: 'SQL Day 5 Quick Reference (.txt)', file: 'sql_day5_cheatsheet.txt', pptIndex: 4, body: "SQL DAY 5 CHEAT SHEET (Data_Analysis_Day5.pptx, Slide 37)\n=====================================================\nScalar subquery:     WHERE col > (SELECT AVG(col) FROM t)\nList subquery:       WHERE col IN (SELECT col FROM t2)\nExclude (watch NULL):WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.id = t.id)\nCorrelated subquery: WHERE t.col > (SELECT AVG(t2.col) FROM t t2 WHERE t2.g = t.g)\nOne CTE:             WITH name AS (SELECT ...) SELECT ... FROM name;\nTwo CTEs:            WITH a AS (...), b AS (SELECT ... FROM a) SELECT ... FROM b;\nAvoid fan-out count: COUNT(DISTINCT o.order_id)\n" },
+    { title: 'Window Functions & Interview Prep Notes', file: 'sql_interview_window_notes.txt', pptIndex: null, body: "SUPPLEMENTARY WINDOW FUNCTIONS & INTERVIEW NOTES\n================================================\nROW_NUMBER() OVER (PARTITION BY g ORDER BY x DESC) -> 1, 2, 3, 4\nRANK()       OVER (PARTITION BY g ORDER BY x DESC) -> 1, 2, 2, 4\nDENSE_RANK() OVER (PARTITION BY g ORDER BY x DESC) -> 1, 2, 2, 3\nLAG(val, 1)  OVER (ORDER BY dt) -> previous row value\nLEAD(val, 1) OVER (ORDER BY dt) -> next row value\nRunning Sum: SUM(val) OVER (ORDER BY dt)\nMoving Avg:  AVG(val) OVER (ORDER BY dt ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)\n" }
   ];
 
   el.innerHTML = `
     <div class="space-y-5">
       <div class="card-surface rounded-xl p-5 space-y-3">
-        <h2 class="text-lg font-bold">Uploaded Course Materials (Krish's 5-Day SQL Series)</h2>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-lg font-bold">Uploaded Course Materials (Krish's 5-Day SQL Series)</h2>
+            <p class="text-xs text-slate-400 mt-0.5">Open the interactive lesson or download the original PowerPoint (`.pptx`) deck directly.</p>
+          </div>
+          <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">5 PPTX Decks Ready</span>
+        </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          ${[
-            { f: 'Data _Analysis_Day1.pptx', s: '43 Slides', t: 'Intro, CREATE, INSERT, SELECT', id: 'day1-m1' },
-            { f: 'Data_Analysis_Day2.pptx', s: '46 Slides', t: 'WHERE, ORDER BY, UPDATE, ALTER', id: 'day2-m1' },
-            { f: 'Data_Analysis_Day3.pptx', s: '49 Slides', t: 'Aggregates, Strings, Dates, ETL', id: 'day3-m1' },
-            { f: 'Data_Analysis_Day4.pptx', s: '39 Slides', t: 'INNER, LEFT, RIGHT & Multi Joins', id: 'day4-m1' },
-            { f: 'Data_Analysis_Day5.pptx', s: '42 Slides', t: 'Subqueries, Correlated & CTEs', id: 'day5-m1' }
-          ].map(p => `<div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1.5">
-            <div class="text-[10px] text-emerald-400 font-semibold">${p.s}</div>
-            <div class="text-xs font-mono font-semibold truncate" title="${p.f}">${p.f}</div>
-            <div class="text-xs text-slate-400">${p.t}</div>
-            <button onclick="openTopic('${p.id}')" class="text-xs text-blue-400 hover:underline pt-1 inline-block">Open Module →</button>
+          ${pptDecks.map(p => `<div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 flex flex-col justify-between gap-2.5">
+            <div class="space-y-1">
+              <div class="text-[10px] text-emerald-400 font-semibold">${p.s} • PPTX</div>
+              <div class="text-xs font-mono font-semibold truncate" title="${escapeAttr(p.f)}">${escapeHtml(p.f)}</div>
+              <div class="text-xs text-slate-400">${escapeHtml(p.t)}</div>
+            </div>
+            <div class="flex flex-col gap-1.5 pt-1">
+              <a href="${p.path}" download="${escapeAttr(p.f)}" onclick="showToast('Downloading ${escapeAttr(p.f)}','success')" class="w-full px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium text-center flex items-center justify-center gap-1.5 transition">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i> Download .pptx
+              </a>
+              <button onclick="openTopic('${p.id}')" class="text-xs text-blue-400 hover:underline text-left">Open Module →</button>
+            </div>
           </div>`).join('')}
         </div>
       </div>
 
       <div class="card-surface rounded-xl p-5 space-y-3">
-        <h3 class="text-sm font-bold">Downloadable SQL Cheat Sheets & Interview Notes</h3>
+        <div>
+          <h3 class="text-sm font-bold">Downloadable SQL Cheat Sheets (PowerPoint PPTX &amp; Study Notes)</h3>
+          <p class="text-xs text-slate-400 mt-0.5">Download each day's uploaded presentation directly as a formatted Cheat Sheet `.pptx` file (plus quick text reference notes).</p>
+        </div>
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          ${cheatSheets.map((cs, i) => `<div class="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between gap-2">
-            <div><div class="text-sm font-semibold">${cs.title}</div><div class="text-[11px] text-slate-400 font-mono">${cs.file}</div></div>
-            <button onclick="downloadCheatSheet(${i})" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium shrink-0">Download</button>
+          ${pptDecks.map((p, idx) => `<div class="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex flex-col justify-between gap-3">
+            <div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-sm font-semibold">${escapeHtml(p.cheatTitle)}</span>
+                <span class="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 text-[10px] font-semibold">.pptx</span>
+              </div>
+              <div class="text-[11px] text-slate-400 font-mono mt-1">${escapeHtml(p.cheatFile)}</div>
+              <div class="text-xs text-slate-400 mt-1">${escapeHtml(p.t)}</div>
+            </div>
+            <div class="flex items-center gap-2">
+              <a href="${p.path}" download="${escapeAttr(p.cheatFile)}" onclick="showToast('Downloading ${escapeAttr(p.cheatFile)}','success')" class="flex-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold text-center flex items-center justify-center gap-1.5 transition">
+                <i data-lucide="file-down" class="w-3.5 h-3.5"></i> Cheat Sheet (.pptx)
+              </a>
+              <button onclick="downloadCheatSheet(${idx})" title="Download plain-text summary" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium shrink-0">.txt</button>
+            </div>
           </div>`).join('')}
+          <div class="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex flex-col justify-between gap-3">
+            <div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-sm font-semibold">${escapeHtml(cheatSheets[5].title)}</span>
+                <span class="px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 text-[10px] font-semibold">.txt</span>
+              </div>
+              <div class="text-[11px] text-slate-400 font-mono mt-1">${escapeHtml(cheatSheets[5].file)}</div>
+              <div class="text-xs text-slate-400 mt-1">ROW_NUMBER, RANK, DENSE_RANK, LAG, LEAD &amp; Window Frames</div>
+            </div>
+            <button onclick="downloadCheatSheet(5)" class="w-full px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium flex items-center justify-center gap-1.5 transition">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i> Download Notes (.txt)
+            </button>
+          </div>
         </div>
       </div>
 
