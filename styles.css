@@ -51,15 +51,6 @@ html.light-mode #topbar {
   border-color: #e2e8f0;
   color: #0f172a;
 }
-html.light-mode #auth-screen {
-  background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 55%, #f3e8ff 100%);
-  color: #0f172a;
-}
-html.light-mode #auth-screen input {
-  background-color: #ffffff !important;
-  border-color: #cbd5e1 !important;
-  color: #0f172a !important;
-}
 html.light-mode .text-slate-100,
 html.light-mode .text-slate-200,
 html.light-mode .text-slate-300 {

@@ -1,8 +1,6 @@
 // ==================== STATE & STORAGE ====================
 const STORAGE_USERS_KEY = 'sql_practice_lab_users_v1';
 const STORAGE_ACTIVE_USER_KEY = 'sql_practice_lab_active_user_v1';
-const STORAGE_SESSION_KEY = 'sql_practice_lab_session_v1';
-const STORAGE_THEME_KEY = 'sql_practice_lab_theme_v1';
 
 const DEFAULT_PROGRESS = () => ({
   completedTopics: [],
@@ -25,12 +23,9 @@ let SQL_ENGINE = null;
 let SQL_READY = false;
 let ACTIVE_DBS = {}; // dbId -> sql.js Database instance
 let CURRENT_PAGE = 'dashboard';
-let CURRENT_USER = null;
+let CURRENT_USER = 'student_default';
 let USERS = {};
 let STATE = DEFAULT_PROGRESS();
-let IS_AUTHENTICATED = false;
-let SERVER_API_AVAILABLE = false;
-let SERVER_SIGNUPS_CACHE = [];
 
 // View-specific UI state
 let LEARN_SELECTED_ID = CURRICULUM[0].id;
@@ -64,23 +59,13 @@ function safeSet(k, v) {
 
 function loadUserStore() {
   USERS = safeGet(STORAGE_USERS_KEY, {});
-  const savedTheme = safeGet(STORAGE_THEME_KEY, 'dark');
-  STATE.theme = savedTheme;
-
-  const session = safeGet(STORAGE_SESSION_KEY, null);
-  if (session && session.userId && USERS[session.userId]) {
-    CURRENT_USER = session.userId;
-    IS_AUTHENTICATED = true;
-    activateUserSession(CURRENT_USER);
-  } else {
-    CURRENT_USER = null;
-    IS_AUTHENTICATED = false;
+  if (!USERS || Object.keys(USERS).length === 0) {
+    USERS = {
+      student_default: { id: 'student_default', name: 'Guest Learner', email: 'learner@kqubelearninglab.edu', progress: DEFAULT_PROGRESS() }
+    };
   }
-}
-
-function activateUserSession(userId) {
-  CURRENT_USER = userId;
-  IS_AUTHENTICATED = true;
+  const savedActive = safeGet(STORAGE_ACTIVE_USER_KEY, null);
+  CURRENT_USER = (savedActive && USERS[savedActive]) ? savedActive : Object.keys(USERS)[0];
   STATE = Object.assign(DEFAULT_PROGRESS(), USERS[CURRENT_USER].progress || {});
   const today = new Date().toISOString().slice(0, 10);
   if (STATE.lastActiveDate !== today) {
@@ -88,7 +73,6 @@ function activateUserSession(userId) {
     STATE.streakDays = (STATE.streakDays || 0) + 1;
     STATE.lastActiveDate = today;
   }
-  safeSet(STORAGE_SESSION_KEY, { userId: CURRENT_USER, loggedInAt: new Date().toISOString() });
   saveState();
 }
 
@@ -97,329 +81,6 @@ function saveState() {
   USERS[CURRENT_USER].progress = STATE;
   safeSet(STORAGE_USERS_KEY, USERS);
   safeSet(STORAGE_ACTIVE_USER_KEY, CURRENT_USER);
-  safeSet(STORAGE_THEME_KEY, STATE.theme || 'dark');
-}
-
-// ==================== AUTHENTICATION & EXCEL STORAGE ====================
-async function checkServerHealth() {
-  const statusEl = document.getElementById('auth-server-status');
-  try {
-    const res = await fetch('/api/health', { cache: 'no-store' });
-    if (res.ok) {
-      SERVER_API_AVAILABLE = true;
-      if (statusEl) {
-        statusEl.textContent = 'Server Excel Sync Active';
-        statusEl.className = 'text-emerald-400 font-medium';
-      }
-      await refreshServerSignups();
-      return;
-    }
-  } catch {}
-  SERVER_API_AVAILABLE = false;
-  if (statusEl) {
-    statusEl.textContent = 'Browser Excel Download';
-    statusEl.className = 'text-blue-400 font-medium';
-  }
-}
-
-async function refreshServerSignups() {
-  if (!SERVER_API_AVAILABLE) return;
-  try {
-    const res = await fetch('/api/signups', { cache: 'no-store' });
-    const data = await res.json();
-    if (data.ok && Array.isArray(data.signups)) {
-      SERVER_SIGNUPS_CACHE = data.signups;
-    }
-  } catch {}
-}
-
-function switchAuthTab(tab) {
-  clearAuthError();
-  const loginForm = document.getElementById('login-form');
-  const signupForm = document.getElementById('signup-form');
-  const loginTab = document.getElementById('auth-tab-login');
-  const signupTab = document.getElementById('auth-tab-signup');
-  if (!loginForm || !signupForm) return;
-
-  if (tab === 'signup') {
-    loginForm.classList.add('hidden');
-    signupForm.classList.remove('hidden');
-    signupTab.className = 'py-2 rounded-lg text-xs font-semibold transition bg-blue-600 text-white';
-    loginTab.className = 'py-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white';
-  } else {
-    signupForm.classList.add('hidden');
-    loginForm.classList.remove('hidden');
-    loginTab.className = 'py-2 rounded-lg text-xs font-semibold transition bg-blue-600 text-white';
-    signupTab.className = 'py-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white';
-  }
-}
-
-function togglePasswordVis(inputId) {
-  const inp = document.getElementById(inputId);
-  if (!inp) return;
-  const isPw = inp.type === 'password';
-  inp.type = isPw ? 'text' : 'password';
-  const btn = inp.nextElementSibling;
-  if (btn) btn.textContent = isPw ? 'Hide' : 'Show';
-}
-
-function showAuthError(msg) {
-  const el = document.getElementById('auth-error');
-  if (!el) return;
-  el.textContent = msg;
-  el.classList.remove('hidden');
-}
-
-function clearAuthError() {
-  const el = document.getElementById('auth-error');
-  if (el) { el.textContent = ''; el.classList.add('hidden'); }
-}
-
-function fallbackHash(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return 'h_' + (h >>> 0).toString(16);
-}
-
-async function hashPasswordClient(pw) {
-  try {
-    if (window.crypto && window.crypto.subtle) {
-      const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(pw));
-      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
-    }
-  } catch {}
-  return fallbackHash(pw);
-}
-
-function exportUsersToBrowserExcel(filename = 'signups.xlsx') {
-  const rows = Object.values(USERS)
-    .filter(u => u.id !== 'student_default')
-    .map(u => ({
-      'User ID': u.id,
-      'Full Name / Username': u.name || '',
-      'Email': u.email || '',
-      'Phone Number': u.phone || '',
-      'Signed Up At': u.createdAt || ''
-    }));
-  const exportRows = rows.length ? rows : [{
-    'User ID': '', 'Full Name / Username': '', 'Email': '', 'Phone Number': '', 'Signed Up At': ''
-  }];
-
-  if (window.XLSX) {
-    const ws = XLSX.utils.json_to_sheet(exportRows);
-    ws['!cols'] = [{ wch: 20 }, { wch: 24 }, { wch: 28 }, { wch: 18 }, { wch: 22 }];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'SignUps');
-    XLSX.writeFile(wb, filename);
-    return true;
-  }
-
-  // CSV fallback if SheetJS CDN is unavailable offline
-  const headers = ['User ID', 'Full Name / Username', 'Email', 'Phone Number', 'Signed Up At'];
-  const csvLines = [headers.join(',')].concat(
-    exportRows.map(r => headers.map(h => `"${String(r[h] || '').replace(/"/g, '""')}"`).join(','))
-  );
-  downloadFile(filename.replace(/\.xlsx$/i, '.csv'), csvLines.join('\n'), 'text/csv');
-  return false;
-}
-
-function downloadSignupsExcel() {
-  if (SERVER_API_AVAILABLE) {
-    const a = document.createElement('a');
-    a.href = '/api/download-excel';
-    a.download = 'signups.xlsx';
-    a.click();
-    showToast('Downloaded signups.xlsx from server!', 'success');
-  } else {
-    exportUsersToBrowserExcel('signups.xlsx');
-    showToast('Downloaded signups.xlsx!', 'success');
-  }
-}
-
-async function handleSignupSubmit(e) {
-  e.preventDefault();
-  clearAuthError();
-
-  const name = (document.getElementById('signup-name')?.value || '').trim();
-  const email = (document.getElementById('signup-email')?.value || '').trim().toLowerCase();
-  const phone = (document.getElementById('signup-phone')?.value || '').trim();
-  const password = document.getElementById('signup-password')?.value || '';
-
-  if (!name) { showAuthError('Please enter your Username / Full Name.'); return; }
-  if (!email && !phone) {
-    showAuthError('Please enter either an Email Address OR a Phone Number (any one is required).');
-    return;
-  }
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    showAuthError('Please enter a valid Email Address (or leave Email blank if signing up with Phone Number).');
-    return;
-  }
-  if (phone) {
-    const digits = phone.replace(/\D/g, '');
-    if (digits.length < 7 || digits.length > 15) {
-      showAuthError('Please enter a valid Phone Number (7 to 15 digits).');
-      return;
-    }
-  }
-  if (password.length < 4) {
-    showAuthError('Password must be at least 4 characters long.');
-    return;
-  }
-
-  // Check local duplicates
-  const existingLocal = Object.values(USERS).find(u =>
-    (email && u.email && u.email.toLowerCase() === email) ||
-    (phone && u.phone && u.phone === phone)
-  );
-  if (existingLocal) {
-    showAuthError('An account with this Email or Phone Number already exists. Please log in instead.');
-    return;
-  }
-
-  const userId = 'user_' + Date.now();
-  const createdAt = new Date().toISOString().replace('T', ' ').slice(0, 19);
-  const pwHash = await hashPasswordClient(password);
-  let savedToServerExcel = false;
-
-  if (SERVER_API_AVAILABLE) {
-    try {
-      const resp = await fetch('/api/signup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: userId, name, email, phone, password })
-      });
-      const data = await resp.json();
-      if (!resp.ok || !data.ok) {
-        showAuthError(data.error || 'Could not complete sign up.');
-        return;
-      }
-      savedToServerExcel = true;
-      await refreshServerSignups();
-    } catch {
-      savedToServerExcel = false;
-    }
-  }
-
-  USERS[userId] = {
-    id: userId,
-    name,
-    email,
-    phone,
-    passwordHash: pwHash,
-    createdAt,
-    progress: Object.assign(DEFAULT_PROGRESS(), { theme: STATE.theme || 'dark' })
-  };
-  safeSet(STORAGE_USERS_KEY, USERS);
-
-  if (!savedToServerExcel) {
-    exportUsersToBrowserExcel('signups.xlsx');
-  }
-
-  enterAppForUser(userId);
-  showToast(
-    savedToServerExcel
-      ? `Welcome, ${name}! Sign-up saved to signups.xlsx.`
-      : `Welcome, ${name}! Excel file (signups.xlsx) downloaded.`,
-    'success'
-  );
-}
-
-async function handleLoginSubmit(e) {
-  e.preventDefault();
-  clearAuthError();
-
-  const identifier = (document.getElementById('login-identifier')?.value || '').trim().toLowerCase();
-  const password = document.getElementById('login-password')?.value || '';
-
-  if (!identifier || !password) {
-    showAuthError('Please enter your Email / Phone Number and Password.');
-    return;
-  }
-
-  const pwHash = await hashPasswordClient(password);
-
-  // Check local store first or server API
-  if (SERVER_API_AVAILABLE) {
-    try {
-      const resp = await fetch('/api/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier, password })
-      });
-      const data = await resp.json();
-      if (resp.ok && data.ok && data.user) {
-        const u = data.user;
-        if (!USERS[u.id]) {
-          USERS[u.id] = {
-            id: u.id,
-            name: u.name,
-            email: u.email || '',
-            phone: u.phone || '',
-            passwordHash: pwHash,
-            createdAt: u.created_at || '',
-            progress: Object.assign(DEFAULT_PROGRESS(), { theme: STATE.theme || 'dark' })
-          };
-          safeSet(STORAGE_USERS_KEY, USERS);
-        }
-        enterAppForUser(u.id);
-        showToast(`Welcome back, ${u.name}!`, 'success');
-        return;
-      } else if (resp.status === 401) {
-        showAuthError(data.error || 'Incorrect password.');
-        return;
-      }
-    } catch {}
-  }
-
-  // Fallback to localStorage users
-  const matched = Object.values(USERS).find(u => {
-    const idMatch =
-      (u.email && u.email.toLowerCase() === identifier) ||
-      (u.phone && u.phone.toLowerCase() === identifier) ||
-      (u.name && u.name.toLowerCase() === identifier);
-    return idMatch;
-  });
-
-  if (!matched) {
-    showAuthError('No account found with that Email, Phone Number, or Username. Please Sign Up first.');
-    return;
-  }
-  if (matched.passwordHash && matched.passwordHash !== pwHash) {
-    showAuthError('Incorrect password. Please try again.');
-    return;
-  }
-
-  enterAppForUser(matched.id);
-  showToast(`Welcome back, ${matched.name}!`, 'success');
-}
-
-function enterAppForUser(userId) {
-  activateUserSession(userId);
-  document.getElementById('auth-screen').classList.add('hidden');
-  document.getElementById('app-shell').classList.remove('hidden');
-  CURRENT_PAGE = 'dashboard';
-  applyTheme();
-  renderSidebar();
-  renderCurrentPage();
-  if (window.lucide) lucide.createIcons();
-}
-
-function logoutUser() {
-  if (ASSESS_SESSION?.timerInt) clearInterval(ASSESS_SESSION.timerInt);
-  ASSESS_SESSION = null;
-  IS_AUTHENTICATED = false;
-  CURRENT_USER = null;
-  try { localStorage.removeItem(STORAGE_SESSION_KEY); } catch {}
-  document.getElementById('app-shell').classList.add('hidden');
-  document.getElementById('auth-screen').classList.remove('hidden');
-  const pwLogin = document.getElementById('login-password');
-  if (pwLogin) pwLogin.value = '';
-  switchAuthTab('login');
-  if (window.lucide) lucide.createIcons();
-  showToast('Logged out safely.', 'info');
 }
 
 function logActivity(type, label, detail) {
@@ -812,10 +473,9 @@ function renderSidebar() {
 
 function toggleTheme() {
   STATE.theme = STATE.theme === 'dark' ? 'light' : 'dark';
-  safeSet(STORAGE_THEME_KEY, STATE.theme);
   applyTheme();
   saveState();
-  if (IS_AUTHENTICATED) renderCurrentPage();
+  renderCurrentPage();
 }
 
 function applyTheme() {
@@ -844,7 +504,6 @@ function destroyCharts() {
 }
 
 function renderCurrentPage() {
-  if (!IS_AUTHENTICATED) return;
   destroyCharts();
   const titleObj = NAV_ITEMS.find(n => n.id === CURRENT_PAGE);
   document.getElementById('topbar-title').textContent = titleObj ? titleObj.label : 'KQube Learning Lab';
@@ -2604,81 +2263,30 @@ function downloadCheatSheet(i) {
   if (cs) downloadFile(cs.file, cs.body);
 }
 
-// ==================== PAGE 13: SETTINGS, EXCEL RECORDS & ACCOUNT ====================
+// ==================== PAGE 13: SETTINGS & MULTI-USER PROFILES ====================
 function renderSettings(el) {
-  const activeUser = USERS[CURRENT_USER] || {};
-  const displaySignups = SERVER_SIGNUPS_CACHE.length
-    ? SERVER_SIGNUPS_CACHE
-    : Object.values(USERS).map(u => ({
-        id: u.id, name: u.name, email: u.email || '', phone: u.phone || '', created_at: u.createdAt || ''
-      }));
-
+  const userList = Object.values(USERS);
   el.innerHTML = `
-    <div class="max-w-4xl space-y-5">
+    <div class="max-w-3xl space-y-5">
       <div class="card-surface rounded-xl p-5 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 class="text-lg font-bold">My Learner Account</h2>
-            <p class="text-xs text-slate-400">Signed in to KQube Learning Lab. Your learning progress is saved to this account.</p>
-          </div>
-          <button onclick="logoutUser()" class="px-4 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center gap-1.5">
-            <i data-lucide="log-out" class="w-3.5 h-3.5"></i> Log Out / Switch Account
-          </button>
+        <h2 class="text-lg font-bold">Learner Profile &amp; Local Account Switcher</h2>
+        <p class="text-xs text-slate-400">Progress in KQube Learning Lab is stored locally per learner profile in your browser so multiple students never overwrite each other's scores or completed modules.</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          ${userList.map(u => `
+            <div class="p-3.5 rounded-xl border flex items-center justify-between ${u.id === CURRENT_USER ? 'bg-blue-600/15 border-blue-500' : 'bg-slate-900/50 border-slate-800'}">
+              <div><div class="text-sm font-semibold">${escapeHtml(u.name)}</div><div class="text-xs text-slate-400">${escapeHtml(u.email || u.phone || 'Local Profile')}</div></div>
+              ${u.id === CURRENT_USER ? '<span class="text-xs text-emerald-400 font-semibold">Active</span>' : `<button onclick="switchUser('${u.id}')" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Switch</button>`}
+            </div>`).join('')}
         </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800">
-            <div class="text-[11px] text-slate-400">Username / Full Name</div>
-            <div class="text-sm font-semibold mt-0.5">${escapeHtml(activeUser.name || 'Learner')}</div>
-          </div>
-          <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800">
-            <div class="text-[11px] text-slate-400">Email Address</div>
-            <div class="text-sm font-mono mt-0.5">${escapeHtml(activeUser.email || 'Not provided')}</div>
-          </div>
-          <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800">
-            <div class="text-[11px] text-slate-400">Phone Number</div>
-            <div class="text-sm font-mono mt-0.5">${escapeHtml(activeUser.phone || 'Not provided')}</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Excel Sign-Up Records -->
-      <div class="card-surface rounded-xl p-5 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 class="text-sm font-bold flex items-center gap-2"><i data-lucide="file-spreadsheet" class="w-4 h-4 text-emerald-400"></i> Sign-Up Records (Saved to Excel: signups.xlsx)</h3>
-            <p class="text-xs text-slate-400 mt-0.5">${SERVER_API_AVAILABLE ? 'Automatically synced to signups.xlsx & signups.csv on the server.' : 'Stored in browser & downloadable anytime as a real .xlsx Excel workbook.'}</p>
-          </div>
-          <button onclick="downloadSignupsExcel()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5">
-            <i data-lucide="download" class="w-3.5 h-3.5"></i> Download Excel (.xlsx)
-          </button>
-        </div>
-
-        <div class="overflow-x-auto rounded-lg border border-slate-800">
-          <table class="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr class="bg-slate-800/80 text-slate-200 border-b border-slate-700">
-                <th class="p-2.5">Full Name / Username</th>
-                <th class="p-2.5">Email</th>
-                <th class="p-2.5">Phone Number</th>
-                <th class="p-2.5">Signed Up At</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-800">
-              ${displaySignups.length ? displaySignups.map(u => `
-                <tr class="hover:bg-slate-800/40">
-                  <td class="p-2.5 font-medium">${escapeHtml(u.name)}</td>
-                  <td class="p-2.5 font-mono text-slate-300">${escapeHtml(u.email || '—')}</td>
-                  <td class="p-2.5 font-mono text-slate-300">${escapeHtml(u.phone || '—')}</td>
-                  <td class="p-2.5 text-slate-400">${escapeHtml(u.created_at || '—')}</td>
-                </tr>`).join('') : '<tr><td colspan="4" class="p-3 text-slate-400">No sign-up records found yet.</td></tr>'}
-            </tbody>
-          </table>
+        <div class="pt-3 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input id="new-user-name" placeholder="Student Full Name" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs outline-none" />
+          <input id="new-user-email" placeholder="Email Address" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs outline-none" />
+          <button onclick="registerLearner()" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">Add &amp; Switch Profile</button>
         </div>
       </div>
 
       <div class="card-surface rounded-xl p-5 space-y-4">
-        <h3 class="text-sm font-bold">Appearance & Data Management</h3>
+        <h3 class="text-sm font-bold">Appearance &amp; Data Management</h3>
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div><div class="text-sm font-medium">Theme Mode</div><div class="text-xs text-slate-400">Switch between Dark Navy Developer Mode and Clean Light Mode.</div></div>
           <button onclick="toggleTheme()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Current: ${STATE.theme === 'dark' ? 'Dark Mode' : 'Light Mode'}</button>
@@ -2695,6 +2303,29 @@ function renderSettings(el) {
     </div>`;
 }
 
+function registerLearner() {
+  const name = document.getElementById('new-user-name').value.trim();
+  const email = document.getElementById('new-user-email').value.trim() || 'student@kqubelearninglab.edu';
+  if (!name) { showToast('Please enter a student name.', 'warn'); return; }
+  const id = 'user_' + Date.now();
+  USERS[id] = { id, name, email, progress: DEFAULT_PROGRESS() };
+  CURRENT_USER = id;
+  STATE = USERS[id].progress;
+  saveState();
+  showToast(`Added & switched to ${name}`, 'success');
+  renderCurrentPage();
+}
+
+function switchUser(id) {
+  if (!USERS[id]) return;
+  CURRENT_USER = id;
+  STATE = Object.assign(DEFAULT_PROGRESS(), USERS[id].progress || {});
+  saveState();
+  applyTheme();
+  showToast(`Switched profile to ${USERS[id].name}`, 'info');
+  renderCurrentPage();
+}
+
 function resetUserProgress() {
   STATE = DEFAULT_PROGRESS();
   saveState();
@@ -2706,26 +2337,8 @@ function resetUserProgress() {
 window.addEventListener('DOMContentLoaded', () => {
   loadUserStore();
   applyTheme();
-  checkServerHealth();
+  renderSidebar();
+  renderCurrentPage();
   initSqlEngine();
-
-  if (IS_AUTHENTICATED && CURRENT_USER) {
-    document.getElementById('auth-screen').classList.add('hidden');
-    document.getElementById('app-shell').classList.remove('hidden');
-    renderSidebar();
-    renderCurrentPage();
-  } else {
-    document.getElementById('app-shell').classList.add('hidden');
-    document.getElementById('auth-screen').classList.remove('hidden');
-    const hasUsers = Object.keys(USERS).length > 0;
-    switchAuthTab(hasUsers ? 'login' : 'signup');
-  }
-
-  if (window.lucide) lucide.createIcons();
-  setInterval(() => {
-    if (IS_AUTHENTICATED) {
-      STATE.secondsSpent = (STATE.secondsSpent || 0) + 10;
-      saveState();
-    }
-  }, 10000);
+  setInterval(() => { STATE.secondsSpent = (STATE.secondsSpent || 0) + 10; saveState(); }, 10000);
 });
