@@ -197,3 +197,40 @@ html.light-mode #sidebar-nav button.text-slate-400:hover {
   line-height: 1.6;
   color: #e2e8f0;
 }
+
+/* Mobile / Phone Responsive Enhancements */
+.app-viewport {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+#mobile-bottom-nav {
+  padding-bottom: max(0.4rem, env(safe-area-inset-bottom));
+}
+
+html.light-mode #mobile-bottom-nav {
+  border-color: #e2e8f0;
+  color: #334155;
+}
+
+@media (max-width: 1023px) {
+  html, body {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+  #sidebar {
+    width: min(82vw, 290px);
+  }
+  .code-block-header {
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    padding: 0.45rem 0.7rem;
+  }
+  .code-block-wrap pre {
+    padding: 0.75rem 0.85rem;
+    font-size: 0.75rem;
+  }
+}

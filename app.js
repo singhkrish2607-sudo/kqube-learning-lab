@@ -33,9 +33,11 @@ let LEARN_SEARCH = '';
 let LEARN_FILTER = 'all'; // all | pptx | supp
 let LEARN_LEVEL_FILTER = 'all'; // all | 1 | 2 | 3 | 4 | 5
 let LEARN_EXPAND_ALL = true;
+let LEARN_MOBILE_TOPICS_OPEN = false;
 let PG_DB = 'shop_db';
 let PG_DIALECT = 'sqlite';
 let PG_PREVIEW_TABLE = null;
+let PG_MOBILE_SCHEMA_OPEN = false;
 let PRAC_FILTERS = { level: 'all', topic: 'all', domain: 'all', status: 'all', search: '' };
 let ACTIVE_QUESTION_ID = null;
 let ACTIVE_LEVEL = 1;
@@ -187,17 +189,29 @@ async function initSqlEngine() {
       });
     }
     SQL_READY = true;
+    const mobBadge = document.getElementById('engine-status-mobile');
     badge.onclick = null;
     badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span><span>SQLite 3 WASM Ready</span>';
-    badge.className = 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+    badge.className = 'hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+    if (mobBadge) {
+      mobBadge.onclick = null;
+      mobBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span><span>SQL Ready</span>';
+      mobBadge.className = 'md:hidden inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+    }
     getOrCreateDb('shop_db');
     renderCurrentPage();
   } catch (err) {
     SQL_READY = false;
+    const mobBadge = document.getElementById('engine-status-mobile');
     badge.onclick = () => initSqlEngine();
     badge.title = 'Click to retry loading SQLite WASM';
     badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-rose-400"></span><span>SQLite WASM Offline (Retry)</span>';
-    badge.className = 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-rose-500/15 text-rose-400 border border-rose-500/30 cursor-pointer hover:bg-rose-500/25';
+    badge.className = 'hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-rose-500/15 text-rose-400 border border-rose-500/30 cursor-pointer hover:bg-rose-500/25';
+    if (mobBadge) {
+      mobBadge.onclick = () => initSqlEngine();
+      mobBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span><span>Retry</span>';
+      mobBadge.className = 'md:hidden inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30 cursor-pointer';
+    }
   }
 }
 
@@ -468,7 +482,30 @@ function renderSidebar() {
       <span class="sidebar-label truncate">${item.label}</span>
     </button>`;
   }).join('');
+  renderMobileBottomNav();
   if (window.lucide) lucide.createIcons();
+}
+
+function renderMobileBottomNav() {
+  const mobNav = document.getElementById('mobile-bottom-nav');
+  if (!mobNav) return;
+  const quickTabs = [
+    { id: 'dashboard', label: 'Home', icon: 'layout-dashboard' },
+    { id: 'learn', label: 'Learn', icon: 'book-open' },
+    { id: 'playground', label: 'SQL Lab', icon: 'terminal' },
+    { id: 'practice', label: 'Practice', icon: 'code-2' }
+  ];
+  const moreActive = !quickTabs.some(t => t.id === CURRENT_PAGE);
+  mobNav.innerHTML = quickTabs.map(t => {
+    const active = t.id === CURRENT_PAGE;
+    return `<button onclick="navigate('${t.id}')" class="flex flex-col items-center justify-center py-1 px-1 rounded-lg transition ${active ? 'text-blue-400' : 'text-slate-400 hover:text-slate-200'}">
+      <i data-lucide="${t.icon}" class="w-4 h-4"></i>
+      <span class="text-[10px] font-medium mt-0.5 truncate">${t.label}</span>
+    </button>`;
+  }).join('') + `<button onclick="toggleMobileSidebar(true)" class="flex flex-col items-center justify-center py-1 px-1 rounded-lg transition ${moreActive ? 'text-blue-400' : 'text-slate-400 hover:text-slate-200'}">
+    <i data-lucide="grid" class="w-4 h-4"></i>
+    <span class="text-[10px] font-medium mt-0.5 truncate">More</span>
+  </button>`;
 }
 
 function toggleTheme() {
@@ -493,9 +530,13 @@ function toggleSidebarCollapse() {
   document.getElementById('sidebar').classList.toggle('sidebar-collapsed');
 }
 
-function toggleMobileSidebar() {
-  document.getElementById('sidebar').classList.toggle('-translate-x-full');
-  document.getElementById('mobile-sidebar-backdrop').classList.toggle('hidden');
+function toggleMobileSidebar(forceOpen) {
+  const sb = document.getElementById('sidebar');
+  const bd = document.getElementById('mobile-sidebar-backdrop');
+  if (!sb || !bd) return;
+  const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : sb.classList.contains('-translate-x-full');
+  sb.classList.toggle('-translate-x-full', !shouldOpen);
+  bd.classList.toggle('hidden', !shouldOpen);
 }
 
 function destroyCharts() {
@@ -536,63 +577,63 @@ function renderDashboard(el) {
   const nextChallenge = CHALLENGES[0];
 
   el.innerHTML = `
-    <div class="space-y-6">
-      <div class="rounded-2xl p-6 bg-gradient-to-r from-blue-600/20 via-purple-600/15 to-slate-900/60 border border-blue-500/25 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div class="flex items-start gap-3.5">
-          <img src="logo.svg" alt="KQube Learning Lab Logo" class="w-12 h-12 shrink-0 hidden sm:block drop-shadow-lg mt-0.5" />
-          <div>
-            <div class="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-400 mb-1">
+    <div class="space-y-4 sm:space-y-6">
+      <div class="rounded-2xl p-4 sm:p-6 bg-gradient-to-r from-blue-600/20 via-purple-600/15 to-slate-900/60 border border-blue-500/25 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="flex items-start gap-3 sm:gap-3.5">
+          <img src="logo.svg" alt="KQube Learning Lab Logo" class="w-10 h-10 sm:w-12 sm:h-12 shrink-0 drop-shadow-lg mt-0.5" />
+          <div class="min-w-0">
+            <div class="inline-flex items-center gap-2 text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-blue-400 mb-1">
               <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Welcome back, ${escapeHtml(USERS[CURRENT_USER].name)}
             </div>
-            <h2 class="text-2xl font-bold tracking-tight">KQube Learning Lab</h2>
-            <p class="text-sm text-slate-400 mt-1">Learn SQL. Practice Queries. Solve Business Problems. Crack Interviews. — Structured from Beginner to Interview Mastery across 9 Live Databases.</p>
+            <h2 class="text-xl sm:text-2xl font-bold tracking-tight">KQube Learning Lab</h2>
+            <p class="text-xs sm:text-sm text-slate-400 mt-1">Learn SQL. Practice Queries. Solve Business Problems. Crack Interviews. — Structured from Beginner to Interview Mastery across 9 Live Databases.</p>
           </div>
         </div>
-        <div class="flex flex-wrap gap-2">
-          <button onclick="openTopic('${nextTopic.id}')" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium flex items-center gap-2"><i data-lucide="book-open" class="w-4 h-4"></i> Continue Learning</button>
-          <button onclick="openQuestion('${nextQ.id}')" class="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-sm font-medium flex items-center gap-2"><i data-lucide="play" class="w-4 h-4"></i> Resume Practice</button>
-          <button onclick="navigate('playground')" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm font-medium flex items-center gap-2"><i data-lucide="terminal" class="w-4 h-4"></i> Open Playground</button>
+        <div class="grid grid-cols-1 sm:flex sm:flex-wrap gap-2">
+          <button onclick="openTopic('${nextTopic.id}')" class="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-medium flex items-center gap-2"><i data-lucide="book-open" class="w-4 h-4"></i> Continue Learning</button>
+          <button onclick="openQuestion('${nextQ.id}')" class="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs sm:text-sm font-medium flex items-center gap-2"><i data-lucide="play" class="w-4 h-4"></i> Resume Practice</button>
+          <button onclick="navigate('playground')" class="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-medium flex items-center gap-2"><i data-lucide="terminal" class="w-4 h-4"></i> Open Playground</button>
         </div>
       </div>
 
       <!-- KPI Grid -->
-      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
         ${kpiCard('Topics Completed', `${m.completedTopics}/${m.totalTopics}`, 'book-open', 'blue')}
         ${kpiCard('Questions Attempted', `${m.attempted}/${m.totalQuestions}`, 'code-2', 'purple')}
         ${kpiCard('Correct / Incorrect', `${m.correct} / ${m.incorrect}`, 'check-circle-2', 'emerald')}
         ${kpiCard('Overall Accuracy', `${m.accuracy}%`, 'percent', 'amber')}
-        ${kpiCard('Sessions / Streak', `${STATE.sessions} / ${STATE.streakDays}d`, 'flame', 'rose')}
+        <div class="col-span-2 sm:col-span-1">${kpiCard('Sessions / Streak', `${STATE.sessions} / ${STATE.streakDays}d`, 'flame', 'rose')}</div>
       </div>
 
       <!-- Current Skill Level Banner -->
       <div class="card-surface rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400"><i data-lucide="award" class="w-5 h-5"></i></div>
+          <div class="w-10 h-10 rounded-xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400 shrink-0"><i data-lucide="award" class="w-5 h-5"></i></div>
           <div>
             <div class="text-xs text-slate-400">My Current SQL Skill Level</div>
-            <div class="font-semibold text-base">${m.skillLevel}</div>
+            <div class="font-semibold text-sm sm:text-base">${m.skillLevel}</div>
           </div>
         </div>
-        <button onclick="navigate('assessment')" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Take Self Assessment →</button>
+        <button onclick="navigate('assessment')" class="w-full sm:w-auto text-center px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Take Self Assessment →</button>
       </div>
 
       <!-- 4 Live Charts -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div class="card-surface rounded-xl p-4">
+        <div class="card-surface rounded-xl p-4 min-w-0">
           <h3 class="text-sm font-semibold mb-3">Overall Learning Progress</h3>
-          <div class="relative h-60"><canvas id="dash-chart-progress"></canvas></div>
+          <div class="relative h-52 sm:h-60"><canvas id="dash-chart-progress"></canvas></div>
         </div>
-        <div class="card-surface rounded-xl p-4">
+        <div class="card-surface rounded-xl p-4 min-w-0">
           <h3 class="text-sm font-semibold mb-3">Topic-Wise Accuracy (%)</h3>
-          <div class="relative h-60"><canvas id="dash-chart-topics"></canvas></div>
+          <div class="relative h-52 sm:h-60"><canvas id="dash-chart-topics"></canvas></div>
         </div>
-        <div class="card-surface rounded-xl p-4">
+        <div class="card-surface rounded-xl p-4 min-w-0">
           <h3 class="text-sm font-semibold mb-3">Practice Performance by Difficulty</h3>
-          <div class="relative h-60"><canvas id="dash-chart-levels"></canvas></div>
+          <div class="relative h-52 sm:h-60"><canvas id="dash-chart-levels"></canvas></div>
         </div>
-        <div class="card-surface rounded-xl p-4">
+        <div class="card-surface rounded-xl p-4 min-w-0">
           <h3 class="text-sm font-semibold mb-3">Assessment Scores Over Time</h3>
-          <div class="relative h-60"><canvas id="dash-chart-assess"></canvas></div>
+          <div class="relative h-52 sm:h-60"><canvas id="dash-chart-assess"></canvas></div>
         </div>
       </div>
 
@@ -774,18 +815,29 @@ function renderLearnSql(el) {
         </div>
 
         <!-- Level Sequence Filter Pills -->
-        <div class="flex flex-wrap gap-1.5 pt-1">
+        <div class="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5 pt-1 pb-0.5">
           ${LEARN_LEVEL_META.map(m => {
             const active = String(LEARN_LEVEL_FILTER) === String(m.id);
             const cnt = m.id === 'all' ? CURRICULUM.length : CURRICULUM.filter(t => t.level === m.id).length;
-            return `<button onclick="LEARN_LEVEL_FILTER='${m.id}';renderCurrentPage()" class="px-3 py-1.5 rounded-lg text-xs font-medium border transition ${active ? 'bg-blue-600 text-white border-blue-500 shadow-sm' : 'bg-slate-900/60 border-slate-700/70 text-slate-300 hover:border-slate-500'}">${m.label} <span class="opacity-70">(${cnt})</span></button>`;
+            return `<button onclick="LEARN_LEVEL_FILTER='${m.id}';renderCurrentPage()" class="shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium border transition ${active ? 'bg-blue-600 text-white border-blue-500 shadow-sm' : 'bg-slate-900/60 border-slate-700/70 text-slate-300 hover:border-slate-500'}">${m.label} <span class="opacity-70">(${cnt})</span></button>`;
           }).join('')}
         </div>
       </div>
 
+      <!-- Mobile Topic Switcher Button -->
+      <div class="lg:hidden">
+        <button onclick="LEARN_MOBILE_TOPICS_OPEN=!LEARN_MOBILE_TOPICS_OPEN;renderCurrentPage()" class="w-full card-surface rounded-xl px-4 py-3 flex items-center justify-between gap-2 text-left">
+          <div class="min-w-0">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-blue-400">Browse Curriculum (${filtered.length} topics)</div>
+            <div class="text-xs font-semibold truncate mt-0.5">${escapeHtml(topic.title)}</div>
+          </div>
+          <span class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 text-xs font-semibold shrink-0">${LEARN_MOBILE_TOPICS_OPEN ? 'Hide List' : 'Change Topic'}</span>
+        </button>
+      </div>
+
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <!-- Left Topic Navigation Sidebar -->
-        <div class="lg:col-span-4 space-y-3">
+        <div class="lg:col-span-4 min-w-0 space-y-3 ${LEARN_MOBILE_TOPICS_OPEN ? '' : 'hidden lg:block'}">
           <div class="card-surface rounded-xl p-3 space-y-2.5">
             <div class="relative">
               <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
@@ -798,7 +850,7 @@ function renderLearnSql(el) {
             </div>
           </div>
 
-          <div class="space-y-4 max-h-[72vh] overflow-y-auto pr-1">
+          <div class="space-y-4 max-h-[55vh] lg:max-h-[72vh] overflow-y-auto pr-1">
             ${levelGroups.length ? levelGroups.map(g => `
               <div class="space-y-2">
                 <div class="px-1 flex items-center justify-between">
@@ -808,7 +860,7 @@ function renderLearnSql(el) {
                 ${g.items.map(t => {
                   const done = STATE.completedTopics.includes(t.id);
                   const active = t.id === topic.id;
-                  return `<button onclick="LEARN_SELECTED_ID='${t.id}';renderCurrentPage()" class="w-full text-left p-3 rounded-xl border transition ${active ? 'bg-blue-600/15 border-blue-500/70' : 'card-surface hover:border-slate-600'}">
+                  return `<button onclick="LEARN_SELECTED_ID='${t.id}';LEARN_MOBILE_TOPICS_OPEN=false;renderCurrentPage()" class="w-full text-left p-3 rounded-xl border transition ${active ? 'bg-blue-600/15 border-blue-500/70' : 'card-surface hover:border-slate-600'}">
                     <div class="flex items-center justify-between gap-2 mb-1">
                       <span class="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full ${t.sourceType === 'PPTX Course Material' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-purple-500/15 text-purple-400'}">${t.sourceType === 'PPTX Course Material' ? t.sourceFile.replace('.pptx', '') : 'Supplementary'}</span>
                       ${done ? '<span class="text-emerald-400 text-xs font-semibold">✓ Done</span>' : `<span class="text-[11px] text-slate-500">${escapeHtml(t.slides)}</span>`}
@@ -822,7 +874,7 @@ function renderLearnSql(el) {
         </div>
 
         <!-- Right Detailed Lesson View (Sections A, B, C, D) -->
-        <div class="lg:col-span-8 space-y-4">
+        <div class="lg:col-span-8 min-w-0 space-y-4">
           <div class="card-surface rounded-2xl p-5 sm:p-6 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2">
@@ -1151,12 +1203,12 @@ function renderPlayground(el) {
 
   el.innerHTML = `
     <div class="space-y-4">
-      <div class="card-surface rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <select onchange="PG_DB=this.value;PG_PREVIEW_TABLE=null;renderCurrentPage()" class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-medium">
+      <div class="card-surface rounded-xl p-3 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3">
+        <div class="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2">
+          <select onchange="PG_DB=this.value;PG_PREVIEW_TABLE=null;renderCurrentPage()" class="w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-medium">
             ${Object.values(DATABASES).map(d => `<option value="${d.id}" ${d.id === PG_DB ? 'selected' : ''}>DB: ${escapeHtml(d.name)}</option>`).join('')}
           </select>
-          <select onchange="PG_DIALECT=this.value;renderCurrentPage()" class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-medium">
+          <select onchange="PG_DIALECT=this.value;renderCurrentPage()" class="w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-medium">
             <option value="sqlite" ${PG_DIALECT === 'sqlite' ? 'selected' : ''}>Engine: SQLite 3 (Live WASM)</option>
             <option value="mysql" ${PG_DIALECT === 'mysql' ? 'selected' : ''}>Dialect: MySQL 8.0 (Reference Only)</option>
             <option value="postgres" ${PG_DIALECT === 'postgres' ? 'selected' : ''}>Dialect: PostgreSQL 16 (Reference Only)</option>
@@ -1164,23 +1216,31 @@ function renderPlayground(el) {
           </select>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
-          <button onclick="runPlaygroundQuery()" ${!isLiveDialect ? 'disabled' : ''} class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5"><i data-lucide="play" class="w-3.5 h-3.5"></i> Run Query</button>
-          <button onclick="explainPlaygroundQuery()" ${!isLiveDialect ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 text-purple-300 border border-purple-500/30 disabled:opacity-40 text-xs font-medium">EXPLAIN Plan</button>
-          <button onclick="formatEditor('pg-editor','pg-lines')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Format</button>
-          <button onclick="copyText(document.getElementById('pg-editor').value)" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Copy SQL</button>
-          <button onclick="loadSamplePlaygroundQuery()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Sample Query</button>
-          <button onclick="resetDb('${PG_DB}');renderCurrentPage()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Reset DB</button>
-          <button onclick="document.getElementById('pg-editor').value='';updateLineNumbers('pg-editor','pg-lines')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Clear</button>
+          <button onclick="runPlaygroundQuery()" ${!isLiveDialect ? 'disabled' : ''} class="flex-1 sm:flex-none justify-center px-3.5 py-2 sm:py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5"><i data-lucide="play" class="w-3.5 h-3.5"></i> Run Query</button>
+          <button onclick="explainPlaygroundQuery()" ${!isLiveDialect ? 'disabled' : ''} class="px-3 py-2 sm:py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 text-purple-300 border border-purple-500/30 disabled:opacity-40 text-xs font-medium">EXPLAIN</button>
+          <button onclick="formatEditor('pg-editor','pg-lines')" class="px-2.5 py-2 sm:py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Format</button>
+          <button onclick="copyText(document.getElementById('pg-editor').value)" class="px-2.5 py-2 sm:py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Copy</button>
+          <button onclick="loadSamplePlaygroundQuery()" class="px-2.5 py-2 sm:py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Sample</button>
+          <button onclick="resetDb('${PG_DB}');renderCurrentPage()" class="px-2.5 py-2 sm:py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Reset</button>
+          <button onclick="document.getElementById('pg-editor').value='';updateLineNumbers('pg-editor','pg-lines')" class="px-2.5 py-2 sm:py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Clear</button>
         </div>
       </div>
 
-      ${!isLiveDialect ? `<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center justify-between gap-2">
+      ${!isLiveDialect ? `<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <span><strong>Engine Notice:</strong> Live ${PG_DIALECT.toUpperCase()} execution is unavailable in the browser. Switch engine back to <strong>SQLite 3 (Live WASM)</strong> to execute queries live, or use the Database Explorer to compare dialect syntax.</span>
-        <button onclick="PG_DIALECT='sqlite';renderCurrentPage()" class="px-3 py-1 rounded-lg bg-amber-600 text-white shrink-0 font-semibold">Switch to SQLite WASM</button>
+        <button onclick="PG_DIALECT='sqlite';renderCurrentPage()" class="px-3 py-1.5 rounded-lg bg-amber-600 text-white shrink-0 font-semibold">Switch to SQLite WASM</button>
       </div>` : ''}
 
+      <!-- Mobile Schema Toggle -->
+      <div class="lg:hidden">
+        <button onclick="PG_MOBILE_SCHEMA_OPEN=!PG_MOBILE_SCHEMA_OPEN;renderCurrentPage()" class="w-full card-surface rounded-xl px-4 py-2.5 flex items-center justify-between text-xs font-semibold">
+          <span class="flex items-center gap-2"><i data-lucide="database" class="w-4 h-4 text-blue-400"></i> ${escapeHtml(dbMeta.name)} Schema (${schema.length} tables)</span>
+          <span class="text-blue-400">${PG_MOBILE_SCHEMA_OPEN ? 'Hide' : 'Show Tables'}</span>
+        </button>
+      </div>
+
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div class="lg:col-span-4 card-surface rounded-xl p-4 space-y-3 max-h-[75vh] overflow-y-auto">
+        <div class="lg:col-span-4 min-w-0 card-surface rounded-xl p-4 space-y-3 max-h-[55vh] lg:max-h-[75vh] overflow-y-auto ${PG_MOBILE_SCHEMA_OPEN ? '' : 'hidden lg:block'}">
           <div class="flex items-center justify-between">
             <h3 class="text-sm font-semibold flex items-center gap-1.5"><i data-lucide="database" class="w-4 h-4 text-blue-400"></i> ${escapeHtml(dbMeta.name)}</h3>
             <span class="text-[11px] text-slate-400">${schema.length} tables</span>
@@ -1203,15 +1263,15 @@ function renderPlayground(el) {
           </div>
         </div>
 
-        <div class="lg:col-span-8 space-y-4">
+        <div class="lg:col-span-8 min-w-0 space-y-4">
           <div class="card-surface rounded-xl overflow-hidden">
-            <div class="px-3 py-2 bg-slate-900/70 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div class="px-3 py-2 bg-slate-900/70 border-b border-slate-800 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2">
               <span class="text-xs font-mono text-slate-400">SQL Editor (Ctrl+Enter to Run)</span>
-              <div class="flex flex-wrap gap-1">
-                ${['SELECT * FROM ', 'WHERE ', 'GROUP BY ', 'INNER JOIN ', 'LEFT JOIN ', 'WITH cte AS ()', 'OVER (PARTITION BY )'].map(snip => `<button onclick="insertSnippet('pg-editor','pg-lines','${snip}')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-blue-300">${snip.trim()}</button>`).join('')}
+              <div class="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5 pb-0.5">
+                ${['SELECT * FROM ', 'WHERE ', 'GROUP BY ', 'INNER JOIN ', 'LEFT JOIN ', 'WITH cte AS ()', 'OVER (PARTITION BY )'].map(snip => `<button onclick="insertSnippet('pg-editor','pg-lines','${snip}')" class="shrink-0 px-2.5 py-1 sm:py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] sm:text-[10px] font-mono text-blue-300">${snip.trim()}</button>`).join('')}
               </div>
             </div>
-            <div class="flex bg-slate-950 font-mono text-xs">
+            <div class="flex bg-slate-950 font-mono text-[13px] sm:text-xs">
               <div id="pg-lines" class="py-3 px-2.5 text-right text-slate-600 select-none border-r border-slate-800 leading-6 min-w-[2.5rem]">1</div>
               <textarea id="pg-editor" rows="9" spellcheck="false" oninput="updateLineNumbers('pg-editor','pg-lines')" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();runPlaygroundQuery();}" class="w-full bg-transparent text-slate-100 p-3 leading-6 outline-none resize-y" placeholder="-- Write standard SQLite SQL here and click Run Query...">SELECT c.name, COUNT(o.order_id) AS order_count
 FROM customers c
@@ -1306,8 +1366,8 @@ function renderPractice(el) {
 
   el.innerHTML = `
     <div class="space-y-4">
-      <div class="card-surface rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
-        <input value="${escapeHtml(PRAC_FILTERS.search)}" oninput="PRAC_FILTERS.search=this.value;renderCurrentPage()" placeholder="Search questions..." class="lg:col-span-2 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs outline-none" />
+      <div class="card-surface rounded-xl p-3 sm:p-4 grid grid-cols-2 lg:grid-cols-6 gap-2 sm:gap-2.5">
+        <input value="${escapeHtml(PRAC_FILTERS.search)}" oninput="PRAC_FILTERS.search=this.value;renderCurrentPage()" placeholder="Search questions..." class="col-span-2 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs outline-none" />
         <select onchange="PRAC_FILTERS.level=this.value;renderCurrentPage()" class="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs">
           <option value="all">All Levels (1–5)</option>
           <option value="1" ${PRAC_FILTERS.level == '1' ? 'selected' : ''}>Level 1: Beginner</option>
@@ -1380,7 +1440,7 @@ function renderQuestionPad(el, qId) {
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div class="lg:col-span-5 space-y-3">
+        <div class="lg:col-span-5 min-w-0 space-y-3">
           <div class="card-surface rounded-xl p-5 space-y-3">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="px-2 py-0.5 rounded bg-slate-800 font-mono text-[11px] text-slate-300">${q.id.toUpperCase()}</span>
@@ -1413,19 +1473,19 @@ function renderQuestionPad(el, qId) {
           </div>
         </div>
 
-        <div class="lg:col-span-7 space-y-4">
+        <div class="lg:col-span-7 min-w-0 space-y-4">
           <div class="card-surface rounded-xl overflow-hidden">
-            <div class="px-4 py-2.5 bg-slate-900/70 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div class="px-3 sm:px-4 py-2.5 bg-slate-900/70 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <span class="text-xs font-mono text-slate-400">SQL Answer Pad • SQLite 3 WASM</span>
-              <div class="flex flex-wrap gap-1.5">
-                <button onclick="runQuestionSql('${q.id}')" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-medium">Run Query</button>
-                <button onclick="submitQuestionSql('${q.id}')" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Submit Answer</button>
-                <button onclick="document.getElementById('q-editor').value='';updateLineNumbers('q-editor','q-lines')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Reset</button>
-                <button onclick="document.getElementById('q-hint-box').classList.toggle('hidden')" class="px-2.5 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 text-xs">Hint</button>
-                <button onclick="document.getElementById('q-sol-box').classList.toggle('hidden')" class="px-2.5 py-1.5 rounded-lg bg-purple-500/15 text-purple-300 text-xs">Solution</button>
+              <div class="flex flex-wrap gap-1.5 w-full sm:w-auto">
+                <button onclick="runQuestionSql('${q.id}')" class="flex-1 sm:flex-none px-3 py-2 sm:py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-medium">Run Query</button>
+                <button onclick="submitQuestionSql('${q.id}')" class="flex-1 sm:flex-none px-3.5 py-2 sm:py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Submit Answer</button>
+                <button onclick="document.getElementById('q-editor').value='';updateLineNumbers('q-editor','q-lines')" class="px-2.5 py-2 sm:py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Reset</button>
+                <button onclick="document.getElementById('q-hint-box').classList.toggle('hidden')" class="px-2.5 py-2 sm:py-1.5 rounded-lg bg-amber-500/15 text-amber-300 text-xs">Hint</button>
+                <button onclick="document.getElementById('q-sol-box').classList.toggle('hidden')" class="px-2.5 py-2 sm:py-1.5 rounded-lg bg-purple-500/15 text-purple-300 text-xs">Solution</button>
               </div>
             </div>
-            <div class="flex bg-slate-950 font-mono text-xs">
+            <div class="flex bg-slate-950 font-mono text-[13px] sm:text-xs">
               <div id="q-lines" class="py-3 px-2.5 text-right text-slate-600 select-none border-r border-slate-800 leading-6 min-w-[2.5rem]">1</div>
               <textarea id="q-editor" rows="10" spellcheck="false" oninput="updateLineNumbers('q-editor','q-lines')" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();runQuestionSql('${q.id}');}" class="w-full bg-transparent text-slate-100 p-3 leading-6 outline-none resize-y" placeholder="-- Write your SQL solution here...">${escapeHtml(prevRes?.lastSql || '')}</textarea>
             </div>
@@ -1610,14 +1670,14 @@ function renderDatabases(el) {
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div class="lg:col-span-4 space-y-2">
+          <div class="lg:col-span-4 min-w-0 space-y-2">
             ${schema.map(t => `
               <button onclick="EXP_TABLE='${t.name}';renderCurrentPage()" class="w-full text-left p-3 rounded-lg border transition ${EXP_TABLE === t.name ? 'bg-blue-600/15 border-blue-500' : 'bg-slate-900/50 border-slate-800 hover:border-slate-600'}">
                 <div class="flex items-center justify-between font-mono text-xs font-semibold"><span>${t.name}</span><span class="text-slate-400">${t.rowCount} rows</span></div>
                 <div class="text-[11px] font-mono text-slate-400 mt-1">${t.columns.map(c => `${c.name}${c.pk ? ' [PK]' : ''}${c.fk ? ' [FK]' : ''}`).join(', ')}</div>
               </button>`).join('')}
           </div>
-          <div class="lg:col-span-8 space-y-3">
+          <div class="lg:col-span-8 min-w-0 space-y-3">
             <div class="text-xs font-semibold text-blue-400">Live Table Preview: <span class="font-mono">${escapeHtml(EXP_TABLE || '')}</span></div>
             ${preview ? renderResultTable(preview, true) : '<div class="text-xs text-slate-400">Select a table to preview live records.</div>'}
           </div>
@@ -1719,12 +1779,13 @@ function renderChallenges(el) {
 
   el.innerHTML = `
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-      <div class="lg:col-span-4 space-y-2.5">
+      <div class="lg:col-span-4 min-w-0 space-y-2.5">
         <div class="text-xs font-semibold text-slate-400 uppercase px-1">8 Real-World Business Scenarios</div>
+        <div class="flex overflow-x-auto no-scrollbar gap-2.5 pb-1 lg:block lg:space-y-2.5">
         ${CHALLENGES.map(c => {
           const done = c.tasks.filter(t => STATE.challengeTasks[`${c.id}:${t.id}`]?.passed).length;
           const active = c.id === ch.id;
-          return `<button onclick="ACTIVE_CHALLENGE_ID='${c.id}';ACTIVE_CHALLENGE_TASK_ID='${c.tasks[0].id}';renderCurrentPage()" class="w-full text-left p-3.5 rounded-xl border transition ${active ? 'bg-blue-600/15 border-blue-500' : 'card-surface hover:border-slate-600'}">
+          return `<button onclick="ACTIVE_CHALLENGE_ID='${c.id}';ACTIVE_CHALLENGE_TASK_ID='${c.tasks[0].id}';renderCurrentPage()" class="min-w-[235px] sm:min-w-[260px] lg:min-w-0 lg:w-full shrink-0 text-left p-3.5 rounded-xl border transition ${active ? 'bg-blue-600/15 border-blue-500' : 'card-surface hover:border-slate-600'}">
             <div class="flex items-center justify-between text-[11px]">
               <span class="text-blue-400 font-semibold">${escapeHtml(c.domain)}</span>
               <span class="text-emerald-400 font-mono">${done}/${c.tasks.length} tasks</span>
@@ -1732,9 +1793,10 @@ function renderChallenges(el) {
             <div class="text-sm font-semibold mt-1">${escapeHtml(c.title)}</div>
           </button>`;
         }).join('')}
+        </div>
       </div>
 
-      <div class="lg:col-span-8 space-y-4">
+      <div class="lg:col-span-8 min-w-0 space-y-4">
         <div class="card-surface rounded-xl p-5 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="px-2.5 py-0.5 rounded-full bg-purple-500/15 text-purple-300 text-xs font-semibold">${escapeHtml(ch.domain)} • ${ch.difficulty}</span>
@@ -1758,15 +1820,15 @@ function renderChallenges(el) {
           </div>
           <p class="text-xs text-slate-300">${escapeHtml(task.prompt)}</p>
           <div class="rounded-xl overflow-hidden border border-slate-800 bg-slate-950">
-            <div class="px-3 py-2 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between">
+            <div class="px-3 py-2 bg-slate-900/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <span class="text-[11px] font-mono text-slate-400">SQLite 3 WASM • ${ch.db}</span>
-              <div class="flex gap-1.5">
-                <button onclick="runChallengeTask('${ch.id}','${task.id}', false)" class="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white text-xs">Run</button>
-                <button onclick="runChallengeTask('${ch.id}','${task.id}', true)" class="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Check Task</button>
-                <button onclick="document.getElementById('ch-sol').classList.toggle('hidden')" class="px-2.5 py-1 rounded bg-purple-500/15 text-purple-300 text-xs">Solution</button>
+              <div class="flex flex-wrap gap-1.5">
+                <button onclick="runChallengeTask('${ch.id}','${task.id}', false)" class="px-3 py-1.5 sm:py-1 rounded bg-slate-700 hover:bg-slate-600 text-white text-xs">Run</button>
+                <button onclick="runChallengeTask('${ch.id}','${task.id}', true)" class="px-3 py-1.5 sm:py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Check Task</button>
+                <button onclick="document.getElementById('ch-sol').classList.toggle('hidden')" class="px-2.5 py-1.5 sm:py-1 rounded bg-purple-500/15 text-purple-300 text-xs">Solution</button>
               </div>
             </div>
-            <textarea id="ch-editor" rows="7" spellcheck="false" class="w-full bg-transparent text-slate-100 font-mono text-xs p-3 outline-none resize-y" placeholder="-- Write SQL for this business task...">${escapeHtml(savedTask?.sql || '')}</textarea>
+            <textarea id="ch-editor" rows="7" spellcheck="false" class="w-full bg-transparent text-slate-100 font-mono text-[13px] sm:text-xs p-3 outline-none resize-y" placeholder="-- Write SQL for this business task...">${escapeHtml(savedTask?.sql || '')}</textarea>
           </div>
           <div id="ch-sol" class="hidden">${renderCodeBlock(task.solutionSql, 'Reference Solution')}</div>
           <div id="ch-output"></div>
@@ -2010,19 +2072,19 @@ function renderAssessmentRunner(el) {
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div class="lg:col-span-5 card-surface rounded-xl p-4 space-y-2.5">
+        <div class="lg:col-span-5 min-w-0 card-surface rounded-xl p-4 space-y-2.5">
           <div class="text-xs text-slate-400">DB: <strong>${escapeHtml(DATABASES[q.db].name)}</strong> • Topic: ${escapeHtml(q.topic)} • ${q.marks} Marks</div>
           <div class="p-3 rounded-lg bg-slate-900/70 border border-slate-800 text-sm">${escapeHtml(q.statement)}</div>
           <div class="text-xs text-slate-400"><strong>Tables:</strong> ${q.tables.join(', ') || 'None'}</div>
           <div class="text-xs text-amber-300/90"><strong>Constraints:</strong> ${escapeHtml(q.constraints)}</div>
         </div>
-        <div class="lg:col-span-7 space-y-3">
+        <div class="lg:col-span-7 min-w-0 space-y-3">
           <div class="card-surface rounded-xl overflow-hidden">
             <div class="px-3 py-2 bg-slate-900/70 border-b border-slate-800 flex items-center justify-between">
               <span class="text-xs font-mono text-slate-400">SQLite 3 WASM Editor</span>
-              <button onclick="runAssessPreview()" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium">Test Run</button>
+              <button onclick="runAssessPreview()" class="px-3 py-1.5 sm:py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium">Test Run</button>
             </div>
-            <textarea id="assess-editor" rows="8" spellcheck="false" class="w-full bg-slate-950 text-slate-100 font-mono text-xs p-3 outline-none resize-y" placeholder="-- Write your SQL query...">${escapeHtml(savedSql)}</textarea>
+            <textarea id="assess-editor" rows="8" spellcheck="false" class="w-full bg-slate-950 text-slate-100 font-mono text-[13px] sm:text-xs p-3 outline-none resize-y" placeholder="-- Write your SQL query...">${escapeHtml(savedSql)}</textarea>
           </div>
           <div id="assess-run-out"></div>
           <div class="flex justify-between">
