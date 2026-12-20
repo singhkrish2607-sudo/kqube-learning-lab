@@ -131,7 +131,7 @@ const CURRICULUM = [
         sql: "SELECT * FROM order_items WHERE order_id = 1001;"
       }
     ],
-    relatedQuestionIds: ["q1", "q2", "q3"]
+    relatedQuestionIds: ["q49", "q50", "q51", "q52"]
   },
 
   {
@@ -257,7 +257,7 @@ const CURRICULUM = [
         sql: "SELECT product_name, price FROM products;"
       }
     ],
-    relatedQuestionIds: ["q1", "q2", "q4"]
+    relatedQuestionIds: ["q59", "q60", "q61", "q62"]
   },
 
   {
@@ -1504,7 +1504,7 @@ const CURRICULUM = [
         sql: "SELECT product_name, price, ROUND(100.0 * price / SUM(price) OVER (), 1) AS catalog_price_share FROM products;"
       }
     ],
-    relatedQuestionIds: ["q31", "q32", "q33", "q34", "q37", "q38", "q47"]
+    relatedQuestionIds: []
   },
 
   {
@@ -1628,7 +1628,7 @@ const CURRICULUM = [
         sql: "EXPLAIN QUERY PLAN SELECT * FROM customers WHERE customer_id = 1;"
       }
     ],
-    relatedQuestionIds: ["q36"]
+    relatedQuestionIds: []
   },
 
   {
@@ -1735,7 +1735,7 @@ const CURRICULUM = [
         sql: "SELECT oi.order_id, p.product_name, oi.quantity, p.price FROM order_items oi JOIN products p ON oi.product_id = p.product_id;"
       }
     ],
-    relatedQuestionIds: ["q19", "q43", "q47"]
+    relatedQuestionIds: []
   },
 
   // ==================== LEVEL 5: INTERVIEW PREPARATION ====================
