@@ -215,6 +215,19 @@ html.light-mode #mobile-bottom-nav {
   border-color: #e2e8f0;
   color: #334155;
 }
+html.light-mode #common-topnav {
+  background-color: #f1f5f9 !important;
+  border-color: #e2e8f0 !important;
+}
+html.light-mode #common-topnav button.text-slate-300 {
+  color: #334155 !important;
+}
+.kqube-home-card {
+  transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+.kqube-home-card:hover {
+  transform: translateY(-4px);
+}
 
 @media (max-width: 1023px) {
   html, body {

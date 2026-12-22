@@ -10,19 +10,29 @@ const DEFAULT_PROGRESS = () => ({
   challengeTasks: {},  // "chId:taskId" -> { passed: true, sql }
   challengeInsights: {}, // chId -> text
   assessments: [],     // { id, category, date, score, maxMarks, pct, correct, total, timeSec, topicBreakdown, skillLabel }
-  activities: [],      // { type, label, detail, time }
+  pythonCompletedTopics: [],
+  pythonBookmarkedTopics: [],
+  pythonBookmarkedQuestions: [],
+  pythonQuestionResults: {},
+  pythonChallengeTasks: {},
+  pythonAssessments: [],
+  dailyStats: {},      // YYYY-MM-DD -> { activities: number, sqlSolved: number, pythonSolved: number }
+  activities: [],      // { type, label, detail, time, date }
   sessions: 1,
   streakDays: 1,
   lastActiveDate: new Date().toISOString().slice(0, 10),
   secondsSpent: 0,
   theme: 'dark',
-  defaultDialect: 'sqlite'
+  defaultDialect: 'sqlite',
+  defaultStartPage: 'home'
 });
 
 let SQL_ENGINE = null;
 let SQL_READY = false;
 let ACTIVE_DBS = {}; // dbId -> sql.js Database instance
-let CURRENT_PAGE = 'dashboard';
+let CURRENT_PAGE = 'home';
+let LAST_SQL_PAGE = 'practice';
+let LAST_PY_PAGE = 'py-learn';
 let CURRENT_USER = 'student_default';
 let USERS = {};
 let STATE = DEFAULT_PROGRESS();
@@ -59,10 +69,10 @@ function safeGet(k, fallback = null) {
   try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
 }
 function safeSet(k, v) {
-  try { localStorage.setItem(k, JSON.stringify(v)); } catch {}
+  try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { console.warn('localStorage save failed:', e); }
 }
 
-function loadUserStore() {
+function loadUserStore(bumpSession = true) {
   USERS = safeGet(STORAGE_USERS_KEY, {});
   if (!USERS || Object.keys(USERS).length === 0) {
     USERS = {
@@ -72,14 +82,39 @@ function loadUserStore() {
   const savedActive = safeGet(STORAGE_ACTIVE_USER_KEY, null);
   CURRENT_USER = (savedActive && USERS[savedActive]) ? savedActive : Object.keys(USERS)[0];
   STATE = Object.assign(DEFAULT_PROGRESS(), USERS[CURRENT_USER].progress || {});
-  const today = new Date().toISOString().slice(0, 10);
-  if (STATE.lastActiveDate !== today) {
-    STATE.sessions = (STATE.sessions || 0) + 1;
-    STATE.streakDays = (STATE.streakDays || 0) + 1;
-    STATE.lastActiveDate = today;
+  if (bumpSession) {
+    const today = new Date().toISOString().slice(0, 10);
+    if (STATE.lastActiveDate !== today) {
+      STATE.sessions = (STATE.sessions || 0) + 1;
+      STATE.streakDays = (STATE.streakDays || 0) + 1;
+      STATE.lastActiveDate = today;
+    }
+    saveState();
   }
+}
+
+function syncLatestUserProgress() {
+  const freshUsers = safeGet(STORAGE_USERS_KEY, null);
+  if (freshUsers && freshUsers[CURRENT_USER]?.progress) {
+    USERS = freshUsers;
+    STATE = Object.assign(DEFAULT_PROGRESS(), freshUsers[CURRENT_USER].progress);
+  }
+}
+
+function tickLearningTime() {
+  if (document.hidden) return;
+  syncLatestUserProgress();
+  STATE.secondsSpent = (STATE.secondsSpent || 0) + 10;
   saveState();
 }
+
+window.addEventListener('storage', (e) => {
+  if (e.key === STORAGE_USERS_KEY || e.key === STORAGE_ACTIVE_USER_KEY) {
+    loadUserStore(false);
+    applyTheme();
+    renderCurrentPage();
+  }
+});
 
 function saveState() {
   if (!CURRENT_USER || !USERS[CURRENT_USER]) return;
@@ -88,9 +123,21 @@ function saveState() {
   safeSet(STORAGE_ACTIVE_USER_KEY, CURRENT_USER);
 }
 
-function logActivity(type, label, detail) {
-  STATE.activities.unshift({ type, label, detail, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-  if (STATE.activities.length > 30) STATE.activities.pop();
+function logActivity(type, label, detail, moduleName = 'sql') {
+  const today = new Date().toISOString().slice(0, 10);
+  STATE.activities.unshift({
+    type,
+    module: moduleName,
+    label,
+    detail,
+    date: today,
+    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  });
+  if (STATE.activities.length > 40) STATE.activities.pop();
+  STATE.dailyStats = STATE.dailyStats || {};
+  const entry = STATE.dailyStats[today] || { activities: 0, sqlSolved: 0, pythonSolved: 0 };
+  entry.activities += 1;
+  STATE.dailyStats[today] = entry;
   saveState();
 }
 
@@ -195,11 +242,11 @@ async function initSqlEngine() {
     const mobBadge = document.getElementById('engine-status-mobile');
     badge.onclick = null;
     badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span><span>SQLite 3 WASM Ready</span>';
-    badge.className = 'hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+    badge.className = 'hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
     if (mobBadge) {
       mobBadge.onclick = null;
       mobBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span><span>SQL Ready</span>';
-      mobBadge.className = 'md:hidden inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+      mobBadge.className = 'xl:hidden inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
     }
     getOrCreateDb('shop_db');
     renderCurrentPage();
@@ -209,11 +256,11 @@ async function initSqlEngine() {
     badge.onclick = () => initSqlEngine();
     badge.title = 'Click to retry loading SQLite WASM';
     badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-rose-400"></span><span>SQLite WASM Offline (Retry)</span>';
-    badge.className = 'hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-rose-500/15 text-rose-400 border border-rose-500/30 cursor-pointer hover:bg-rose-500/25';
+    badge.className = 'hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-rose-500/15 text-rose-400 border border-rose-500/30 cursor-pointer hover:bg-rose-500/25';
     if (mobBadge) {
       mobBadge.onclick = () => initSqlEngine();
       mobBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span><span>Retry</span>';
-      mobBadge.className = 'md:hidden inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30 cursor-pointer';
+      mobBadge.className = 'xl:hidden inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30 cursor-pointer';
     }
   }
 }
@@ -312,17 +359,17 @@ function evaluateQuery(question, userSql) {
   const colCountMatch = uCols.length === rCols.length;
   const rowCountMatch = uRows.length === rRows.length;
 
-  const upperSql = userSql.toUpperCase();
-  const missingKw = (question.requiredKeywords || []).filter(kw => !upperSql.includes(kw.toUpperCase()));
+  const normalizedSql = userSql.replace(/\s+/g, ' ').trim().toUpperCase();
+  const missingKw = (question.requiredKeywords || []).filter(kw => !normalizedSql.includes(kw.toUpperCase()));
 
   if (exactOrderMatch && colsExact) {
-    scoreRatio = missingKw.length === 0 ? 1.0 : 0.85;
+    scoreRatio = 1.0;
     feedback.push('Exact match on all rows, values, ordering, and column names!');
-    if (missingKw.length) feedback.push(`Note: Expected SQL construct(s): ${missingKw.join(', ')}.`);
+    if (missingKw.length) feedback.push(`Tip: Expected SQL construct(s) also include: ${missingKw.join(', ')}.`);
   } else if (!question.orderMatters && unorderedMatch && colsExact) {
-    scoreRatio = missingKw.length === 0 ? 1.0 : 0.85;
+    scoreRatio = 1.0;
     feedback.push('All rows, values, and columns match the expected result!');
-    if (missingKw.length) feedback.push(`Note: Expected SQL construct(s): ${missingKw.join(', ')}.`);
+    if (missingKw.length) feedback.push(`Tip: Expected SQL construct(s) also include: ${missingKw.join(', ')}.`);
   } else if (exactOrderMatch && colCountMatch) {
     scoreRatio = 0.85;
     feedback.push('Row values and order are 100% correct!');
@@ -352,55 +399,180 @@ function evaluateQuery(question, userSql) {
   return { status, score, maxMarks, userRes, refRes, feedback };
 }
 
-// ==================== METRICS & ANALYTICS ====================
+// ==================== METRICS & SINGLE-SOURCE PROGRESS ENGINE ====================
 function computeMetrics() {
+  const validIds = new Set(QUESTIONS.map(q => q.id));
   const totalTopics = CURRICULUM.length;
-  const completedTopics = STATE.completedTopics.length;
+  const completedTopics = (STATE.completedTopics || []).filter(id => CURRICULUM.some(c => c.id === id)).length;
   const totalQuestions = QUESTIONS.length;
-  const results = Object.values(STATE.questionResults);
-  const attempted = results.length;
-  const correct = results.filter(r => r.status === 'correct').length;
-  const partial = results.filter(r => r.status === 'partial').length;
-  const incorrect = results.filter(r => r.status === 'incorrect').length;
-  const accuracy = attempted > 0 ? Math.round(((correct + partial * 0.5) / attempted) * 100) : 0;
+
+  let attempted = 0;
+  let correct = 0;
+  let partial = 0;
+  let incorrect = 0;
+  let totalSubmissions = 0;
+  let correctSubmissions = 0;
+
+  QUESTIONS.forEach(q => {
+    const r = STATE.questionResults?.[q.id];
+    if (r) {
+      attempted++;
+      if (r.status === 'correct') correct++;
+      else if (r.status === 'partial') partial++;
+      else incorrect++;
+      const subCount = Math.max(1, Number(r.attempts || 1));
+      const okSub = typeof r.correctSubmissions === 'number'
+        ? Math.min(subCount, r.correctSubmissions)
+        : (r.status === 'correct' ? 1 : 0);
+      totalSubmissions += subCount;
+      correctSubmissions += okSub;
+    }
+  });
+
+  const remaining = Math.max(0, totalQuestions - correct);
+  const completionPct = totalQuestions > 0 ? Math.round((correct / totalQuestions) * 100) : 0;
+  const accuracy = totalSubmissions > 0 ? Math.round((correctSubmissions / totalSubmissions) * 100) : 0;
 
   let skillLevel = 'Beginner – Getting Started';
-  if (attempted >= 3 || STATE.assessments.length > 0) {
-    const avgAssess = STATE.assessments.length ? STATE.assessments.reduce((a, b) => a + b.pct, 0) / STATE.assessments.length : accuracy;
+  if (attempted >= 3 || (STATE.assessments || []).length > 0) {
+    const avgAssess = STATE.assessments.length
+      ? STATE.assessments.reduce((a, b) => a + b.pct, 0) / STATE.assessments.length
+      : accuracy;
     const composite = Math.round((accuracy + avgAssess) / 2);
     skillLevel = classifySkill(composite);
   }
 
+  // Ordered by eligible Learning SQL topics (Levels 1-3)
   const topicStats = {};
-  QUESTIONS.forEach(q => {
-    if (!topicStats[q.topic]) topicStats[q.topic] = { total: 0, attempted: 0, correct: 0 };
-    topicStats[q.topic].total++;
-    const r = STATE.questionResults[q.id];
-    if (r) {
-      topicStats[q.topic].attempted++;
-      if (r.status === 'correct') topicStats[q.topic].correct++;
+  CURRICULUM.filter(m => m.level <= 3).forEach(m => {
+    if (!topicStats[m.topicTag]) {
+      topicStats[m.topicTag] = {
+        level: m.level, levelName: m.levelName, moduleId: m.id,
+        total: 0, attempted: 0, correct: 0, solved: 0, remaining: 0,
+        partial: 0, incorrect: 0, totalSubmissions: 0, correctSubmissions: 0,
+        completionPct: 0, accuracyPct: 0
+      };
     }
+  });
+  QUESTIONS.forEach(q => {
+    if (!topicStats[q.topic]) {
+      topicStats[q.topic] = {
+        level: q.level, levelName: q.levelName, moduleId: q.topicModuleId,
+        total: 0, attempted: 0, correct: 0, solved: 0, remaining: 0,
+        partial: 0, incorrect: 0, totalSubmissions: 0, correctSubmissions: 0,
+        completionPct: 0, accuracyPct: 0
+      };
+    }
+    const ts = topicStats[q.topic];
+    ts.total++;
+    const r = STATE.questionResults?.[q.id];
+    if (r) {
+      ts.attempted++;
+      if (r.status === 'correct') { ts.correct++; ts.solved++; }
+      else if (r.status === 'partial') ts.partial++;
+      else ts.incorrect++;
+      const subCount = Math.max(1, Number(r.attempts || 1));
+      const okSub = typeof r.correctSubmissions === 'number'
+        ? Math.min(subCount, r.correctSubmissions)
+        : (r.status === 'correct' ? 1 : 0);
+      ts.totalSubmissions += subCount;
+      ts.correctSubmissions += okSub;
+    }
+  });
+  Object.values(topicStats).forEach(ts => {
+    ts.remaining = Math.max(0, ts.total - ts.solved);
+    ts.completionPct = ts.total > 0 ? Math.round((ts.solved / ts.total) * 100) : 0;
+    ts.accuracyPct = ts.totalSubmissions > 0 ? Math.round((ts.correctSubmissions / ts.totalSubmissions) * 100) : 0;
   });
 
   const domainStats = {};
   QUESTIONS.forEach(q => {
-    if (!domainStats[q.domain]) domainStats[q.domain] = { total: 0, attempted: 0, correct: 0 };
+    if (!domainStats[q.domain]) domainStats[q.domain] = { total: 0, attempted: 0, correct: 0, totalSubmissions: 0, correctSubmissions: 0 };
     domainStats[q.domain].total++;
-    const r = STATE.questionResults[q.id];
+    const r = STATE.questionResults?.[q.id];
     if (r) {
       domainStats[q.domain].attempted++;
       if (r.status === 'correct') domainStats[q.domain].correct++;
+      const subCount = Math.max(1, Number(r.attempts || 1));
+      const okSub = typeof r.correctSubmissions === 'number' ? Math.min(subCount, r.correctSubmissions) : (r.status === 'correct' ? 1 : 0);
+      domainStats[q.domain].totalSubmissions += subCount;
+      domainStats[q.domain].correctSubmissions += okSub;
     }
   });
 
-  const weakTopics = Object.entries(topicStats)
-    .filter(([, s]) => s.attempted > 0 && (s.correct / s.attempted) < 0.7)
-    .map(([t, s]) => ({ topic: t, acc: Math.round((s.correct / s.attempted) * 100) }));
-  const strongTopics = Object.entries(topicStats)
-    .filter(([, s]) => s.attempted > 0 && (s.correct / s.attempted) >= 0.75)
-    .map(([t, s]) => ({ topic: t, acc: Math.round((s.correct / s.attempted) * 100) }));
+  const difficultyStats = {};
+  ['Very Easy', 'Easy', 'Medium', 'Intermediate', 'Hard', 'Advanced'].forEach(d => {
+    difficultyStats[d] = { total: 0, attempted: 0, solved: 0, remaining: 0, totalSubmissions: 0, correctSubmissions: 0, completionPct: 0, accuracyPct: 0 };
+  });
+  QUESTIONS.forEach(q => {
+    const d = q.difficulty || 'Medium';
+    if (!difficultyStats[d]) difficultyStats[d] = { total: 0, attempted: 0, solved: 0, remaining: 0, totalSubmissions: 0, correctSubmissions: 0, completionPct: 0, accuracyPct: 0 };
+    const ds = difficultyStats[d];
+    ds.total++;
+    const r = STATE.questionResults?.[q.id];
+    if (r) {
+      ds.attempted++;
+      if (r.status === 'correct') ds.solved++;
+      const subCount = Math.max(1, Number(r.attempts || 1));
+      const okSub = typeof r.correctSubmissions === 'number' ? Math.min(subCount, r.correctSubmissions) : (r.status === 'correct' ? 1 : 0);
+      ds.totalSubmissions += subCount;
+      ds.correctSubmissions += okSub;
+    }
+  });
+  Object.values(difficultyStats).forEach(ds => {
+    ds.remaining = Math.max(0, ds.total - ds.solved);
+    ds.completionPct = ds.total > 0 ? Math.round((ds.solved / ds.total) * 100) : 0;
+    ds.accuracyPct = ds.totalSubmissions > 0 ? Math.round((ds.correctSubmissions / ds.totalSubmissions) * 100) : 0;
+  });
 
-  return { totalTopics, completedTopics, totalQuestions, attempted, correct, partial, incorrect, accuracy, skillLevel, topicStats, domainStats, weakTopics, strongTopics };
+  const weakTopics = Object.entries(topicStats)
+    .filter(([, s]) => s.attempted > 0 && s.accuracyPct < 70)
+    .map(([t, s]) => ({ topic: t, acc: s.accuracyPct }));
+  const strongTopics = Object.entries(topicStats)
+    .filter(([, s]) => s.attempted > 0 && s.accuracyPct >= 75)
+    .map(([t, s]) => ({ topic: t, acc: s.accuracyPct }));
+
+  return {
+    validIds, totalTopics, completedTopics, totalQuestions, attempted, correct, remaining, partial, incorrect,
+    totalSubmissions, correctSubmissions, completionPct, accuracy, skillLevel,
+    topicStats, domainStats, difficultyStats, weakTopics, strongTopics
+  };
+}
+
+// Unified platform integration layer combining SQL & Python progress cleanly
+function getPlatformProgress() {
+  const sql = computeMetrics();
+  const py = getPythonMetrics();
+
+  const totalModules = sql.totalTopics + py.totalTopics;
+  const completedModules = sql.completedTopics + py.completedTopics;
+  const totalQuestions = sql.totalQuestions + py.totalQuestions;
+  const totalAttempted = sql.attempted + py.attempted;
+  const totalSolved = sql.correct + py.correct;
+  const totalRemaining = Math.max(0, totalQuestions - totalSolved);
+  const totalIncorrect = sql.incorrect + py.incorrect;
+  const totalSubmissions = sql.totalSubmissions + (py.totalSubmissions || py.attempted || 0);
+  const totalCorrectSubmissions = sql.correctSubmissions + (py.correctSubmissions || py.correct || 0);
+
+  // Weighted calculation strictly from eligible questions across active modules
+  const combinedCompletionPct = totalQuestions > 0 ? Math.round((totalSolved / totalQuestions) * 100) : 0;
+  const combinedAccuracyPct = totalSubmissions > 0 ? Math.round((totalCorrectSubmissions / totalSubmissions) * 100) : 0;
+
+  return {
+    sql,
+    python: py,
+    totalModules,
+    completedModules,
+    totalQuestions,
+    totalAttempted,
+    totalSolved,
+    totalRemaining,
+    totalIncorrect,
+    totalSubmissions,
+    totalCorrectSubmissions,
+    combinedCompletionPct,
+    combinedAccuracyPct
+  };
 }
 
 function classifySkill(pct) {
@@ -451,8 +623,15 @@ function renderCodeBlock(sql, label = 'SQL', extraActionsHtml = '') {
 }
 
 // ==================== NAVIGATION & SHELL ====================
-const NAV_ITEMS = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'layout-dashboard' },
+const COMMON_NAV_ITEMS = [
+  { id: 'home', label: 'Home', icon: 'home', module: 'home' },
+  { id: 'sql', label: 'SQL Practice', icon: 'database', module: 'sql' },
+  { id: 'python', label: 'Python Practice', icon: 'code-2', module: 'python' },
+  { id: 'dashboard', label: 'Dashboard', icon: 'layout-dashboard', module: 'dashboard' },
+  { id: 'settings', label: 'Settings', icon: 'settings', module: 'settings' }
+];
+
+const SQL_NAV_ITEMS = [
   { id: 'learn', label: 'Learn SQL', icon: 'book-open' },
   { id: 'playground', label: 'SQL Playground', icon: 'terminal' },
   { id: 'practice', label: 'Practice Questions', icon: 'code-2' },
@@ -463,28 +642,163 @@ const NAV_ITEMS = [
   { id: 'interview', label: 'Interview Preparation', icon: 'target' },
   { id: 'assessment', label: 'Self Assessment', icon: 'clipboard-check' },
   { id: 'progress', label: 'My Progress', icon: 'bar-chart-3' },
-  { id: 'resources', label: 'SQL Resources', icon: 'file-text' },
-  { id: 'settings', label: 'Settings', icon: 'settings' }
+  { id: 'resources', label: 'SQL Resources', icon: 'file-text' }
 ];
 
-function navigate(pageId) {
-  CURRENT_PAGE = pageId;
-  document.getElementById('mobile-sidebar-backdrop').classList.add('hidden');
-  document.getElementById('sidebar').classList.add('-translate-x-full');
+const NAV_ITEMS = [...COMMON_NAV_ITEMS, ...SQL_NAV_ITEMS, ...PYTHON_NAV_ITEMS];
+
+function getActiveModule(pageId = CURRENT_PAGE) {
+  if (SQL_NAV_ITEMS.some(n => n.id === pageId)) return 'sql';
+  if (PYTHON_NAV_ITEMS.some(n => n.id === pageId)) return 'python';
+  if (pageId === 'dashboard') return 'dashboard';
+  if (pageId === 'settings') return 'settings';
+  return 'home';
+}
+
+function pageToHash(pageId) {
+  if (SQL_NAV_ITEMS.some(n => n.id === pageId)) return `#sql/${pageId}`;
+  if (PYTHON_NAV_ITEMS.some(n => n.id === pageId)) return `#python/${pageId.replace(/^py-/, '')}`;
+  return `#${pageId || 'home'}`;
+}
+
+function parseHashRoute() {
+  const raw = (window.location.hash || '').replace(/^#\/?/, '').trim();
+  if (!raw || raw === 'home') return 'home';
+  if (raw === 'dashboard' || raw === 'settings') return raw;
+  if (raw === 'sql') return LAST_SQL_PAGE;
+  if (raw === 'python') return LAST_PY_PAGE;
+  if (raw.startsWith('sql/')) {
+    const sub = raw.slice(4);
+    if (SQL_NAV_ITEMS.some(n => n.id === sub)) return sub;
+    return LAST_SQL_PAGE;
+  }
+  if (raw.startsWith('python/')) {
+    const sub = 'py-' + raw.slice(7).replace(/^py-/, '');
+    if (PYTHON_NAV_ITEMS.some(n => n.id === sub)) return sub;
+    return LAST_PY_PAGE;
+  }
+  if (SQL_NAV_ITEMS.some(n => n.id === raw) || PYTHON_NAV_ITEMS.some(n => n.id === raw)) return raw;
+  return 'home';
+}
+
+function navigate(pageId, pushHash = true) {
+  let target = pageId;
+  if (pageId === 'sql') target = LAST_SQL_PAGE || 'practice';
+  else if (pageId === 'python') target = LAST_PY_PAGE || 'py-learn';
+
+  if (SQL_NAV_ITEMS.some(n => n.id === target)) LAST_SQL_PAGE = target;
+  if (PYTHON_NAV_ITEMS.some(n => n.id === target)) LAST_PY_PAGE = target;
+
+  CURRENT_PAGE = target;
+  if (pushHash) {
+    const nextHash = pageToHash(target);
+    if (window.location.hash !== nextHash) {
+      history.replaceState(null, '', nextHash);
+    }
+  }
+  document.getElementById('mobile-sidebar-backdrop')?.classList.add('hidden');
+  document.getElementById('sidebar')?.classList.add('-translate-x-full');
   renderSidebar();
   renderCurrentPage();
-  document.getElementById('main-scroll').scrollTop = 0;
+  const sc = document.getElementById('main-scroll');
+  if (sc) sc.scrollTop = 0;
+}
+
+window.addEventListener('hashchange', () => {
+  const next = parseHashRoute();
+  if (next !== CURRENT_PAGE) navigate(next, false);
+});
+
+function renderCommonTopNav() {
+  const topNav = document.getElementById('common-topnav');
+  if (!topNav) return;
+  const activeMod = getActiveModule(CURRENT_PAGE);
+  topNav.innerHTML = COMMON_NAV_ITEMS.map(item => {
+    const active = item.module === activeMod;
+    const isPy = item.id === 'python';
+    const activeCls = isPy
+      ? 'bg-amber-500 text-slate-950 font-semibold shadow-sm'
+      : 'bg-blue-600 text-white font-semibold shadow-sm';
+    return `<button onclick="navigate('${item.id}')" class="px-2.5 lg:px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${active ? activeCls : 'text-slate-300 hover:text-white hover:bg-slate-800/70'}">
+      <i data-lucide="${item.icon}" class="w-3.5 h-3.5 shrink-0"></i>
+      <span>${item.label}</span>
+    </button>`;
+  }).join('');
 }
 
 function renderSidebar() {
+  renderCommonTopNav();
   const nav = document.getElementById('sidebar-nav');
-  nav.innerHTML = NAV_ITEMS.map(item => {
-    const active = item.id === CURRENT_PAGE;
-    return `<button onclick="navigate('${item.id}')" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${active ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20' : 'text-slate-400 hover:text-white hover:bg-slate-800/70'}">
-      <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0"></i>
-      <span class="sidebar-label truncate">${item.label}</span>
-    </button>`;
-  }).join('');
+  const mod = getActiveModule(CURRENT_PAGE);
+  const subEl = document.getElementById('sidebar-subtitle');
+  const footerEl = document.getElementById('sidebar-footer');
+
+  if (subEl) {
+    subEl.textContent = mod === 'sql'
+      ? 'SQL Practice Lab'
+      : mod === 'python'
+        ? 'Python Practice Lab'
+        : 'Practice & Learning';
+    subEl.className = `text-[10px] font-medium truncate ${mod === 'python' ? 'text-amber-400' : 'text-blue-400'}`;
+  }
+
+  let html = `
+    <div class="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500 brand-text">Platform Menu</div>
+    ${COMMON_NAV_ITEMS.map(item => {
+      const active = item.module === mod;
+      const isPy = item.id === 'python';
+      const activeCls = active
+        ? (isPy ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-blue-600/20 text-blue-300 border border-blue-500/40')
+        : 'text-slate-400 hover:text-white hover:bg-slate-800/70 border border-transparent';
+      return `<button onclick="navigate('${item.id}')" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-all ${activeCls}">
+        <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0"></i>
+        <span class="sidebar-label truncate">${item.label}</span>
+      </button>`;
+    }).join('')}`;
+
+  if (mod === 'sql') {
+    html += `
+      <div class="pt-3 mt-2 border-t border-slate-800 px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-blue-400 brand-text">SQL Practice Modules</div>
+      ${SQL_NAV_ITEMS.map(item => {
+        const active = item.id === CURRENT_PAGE;
+        return `<button onclick="navigate('${item.id}')" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all ${active ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20' : 'text-slate-400 hover:text-white hover:bg-slate-800/70'}">
+          <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0"></i>
+          <span class="sidebar-label truncate">${item.label}</span>
+        </button>`;
+      }).join('')}`;
+  } else if (mod === 'python') {
+    html += `
+      <div class="pt-3 mt-2 border-t border-slate-800 px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-amber-400 brand-text">Python Practice Modules</div>
+      ${PYTHON_NAV_ITEMS.map(item => {
+        const active = item.id === CURRENT_PAGE;
+        return `<button onclick="navigate('${item.id}')" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all ${active ? 'bg-amber-500 text-slate-950 font-semibold shadow-md shadow-amber-500/20' : 'text-slate-400 hover:text-white hover:bg-slate-800/70'}">
+          <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0"></i>
+          <span class="sidebar-label truncate">${item.label}</span>
+        </button>`;
+      }).join('')}`;
+  }
+
+  nav.innerHTML = html;
+
+  if (footerEl) {
+    if (mod === 'sql') {
+      footerEl.innerHTML = `<div class="p-2.5 rounded-xl bg-blue-600/10 border border-blue-500/20 text-[11px] leading-relaxed text-slate-400">
+        <div class="font-semibold text-blue-400 flex items-center gap-1.5"><i data-lucide="cpu" class="w-3.5 h-3.5"></i> Real SQLite WASM Engine</div>
+        <div class="mt-0.5">${CURRICULUM.length} Modules • ${Object.keys(DATABASES).length} DBs • ${QUESTIONS.length} Questions</div>
+      </div>`;
+    } else if (mod === 'python') {
+      footerEl.innerHTML = `<div class="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] leading-relaxed text-slate-400">
+        <div class="font-semibold text-amber-400 flex items-center gap-1.5"><i data-lucide="code-2" class="w-3.5 h-3.5"></i> Python Module Ready</div>
+        <div class="mt-0.5">Structure created • Content pending</div>
+      </div>`;
+    } else {
+      footerEl.innerHTML = `<div class="p-2.5 rounded-xl bg-slate-800/50 border border-slate-700/60 text-[11px] leading-relaxed text-slate-400">
+        <div class="font-semibold text-slate-200 flex items-center gap-1.5"><i data-lucide="layers" class="w-3.5 h-3.5 text-blue-400"></i> KQube Multi-Practice</div>
+        <div class="mt-0.5">SQL Live • Python Structure Ready</div>
+      </div>`;
+    }
+  }
+
   renderMobileBottomNav();
   if (window.lucide) lucide.createIcons();
 }
@@ -492,23 +806,22 @@ function renderSidebar() {
 function renderMobileBottomNav() {
   const mobNav = document.getElementById('mobile-bottom-nav');
   if (!mobNav) return;
+  const activeMod = getActiveModule(CURRENT_PAGE);
   const quickTabs = [
-    { id: 'dashboard', label: 'Home', icon: 'layout-dashboard' },
-    { id: 'learn', label: 'Learn', icon: 'book-open' },
-    { id: 'playground', label: 'SQL Lab', icon: 'terminal' },
-    { id: 'practice', label: 'Practice', icon: 'code-2' }
+    { id: 'home', label: 'Home', icon: 'home', module: 'home' },
+    { id: 'sql', label: 'SQL', icon: 'database', module: 'sql' },
+    { id: 'python', label: 'Python', icon: 'code-2', module: 'python' },
+    { id: 'dashboard', label: 'Dashboard', icon: 'layout-dashboard', module: 'dashboard' },
+    { id: 'settings', label: 'Settings', icon: 'settings', module: 'settings' }
   ];
-  const moreActive = !quickTabs.some(t => t.id === CURRENT_PAGE);
   mobNav.innerHTML = quickTabs.map(t => {
-    const active = t.id === CURRENT_PAGE;
-    return `<button onclick="navigate('${t.id}')" class="flex flex-col items-center justify-center py-1 px-1 rounded-lg transition ${active ? 'text-blue-400' : 'text-slate-400 hover:text-slate-200'}">
+    const active = t.module === activeMod;
+    const colorCls = active ? (t.id === 'python' ? 'text-amber-400' : 'text-blue-400') : 'text-slate-400 hover:text-slate-200';
+    return `<button onclick="navigate('${t.id}')" class="flex flex-col items-center justify-center py-1 px-1 rounded-lg transition ${colorCls}">
       <i data-lucide="${t.icon}" class="w-4 h-4"></i>
       <span class="text-[10px] font-medium mt-0.5 truncate">${t.label}</span>
     </button>`;
-  }).join('') + `<button onclick="toggleMobileSidebar(true)" class="flex flex-col items-center justify-center py-1 px-1 rounded-lg transition ${moreActive ? 'text-blue-400' : 'text-slate-400 hover:text-slate-200'}">
-    <i data-lucide="grid" class="w-4 h-4"></i>
-    <span class="text-[10px] font-medium mt-0.5 truncate">More</span>
-  </button>`;
+  }).join('');
 }
 
 function toggleTheme() {
@@ -549,11 +862,27 @@ function destroyCharts() {
 
 function renderCurrentPage() {
   destroyCharts();
+  const mod = getActiveModule(CURRENT_PAGE);
   const titleObj = NAV_ITEMS.find(n => n.id === CURRENT_PAGE);
-  document.getElementById('topbar-title').textContent = titleObj ? titleObj.label : 'KQube Learning Lab';
+  const topTitle = document.getElementById('topbar-title');
+  const topSub = document.getElementById('topbar-subtitle');
+  if (topTitle) {
+    if (CURRENT_PAGE === 'home') topTitle.textContent = 'KQube — Practice & Learning Platform';
+    else if (mod === 'python') topTitle.textContent = `Python • ${titleObj ? titleObj.label : 'Python Practice'}`;
+    else if (mod === 'sql') topTitle.textContent = `SQL • ${titleObj ? titleObj.label : 'SQL Practice'}`;
+    else topTitle.textContent = titleObj ? titleObj.label : 'KQube Platform';
+  }
+  if (topSub) {
+    topSub.textContent = mod === 'sql'
+      ? 'SQL Practice Lab • Learn SQL. Practice Queries. Solve Business Problems. Crack Interviews.'
+      : mod === 'python'
+        ? 'Python Practice Module • Independent Practice Environment (Content Coming Soon)'
+        : 'Learn. Practice. Improve. Master Your Skills.';
+  }
   document.getElementById('topbar-user-name').textContent = USERS[CURRENT_USER]?.name || 'Learner';
   const main = document.getElementById('page-content');
   const renderers = {
+    home: renderHome,
     dashboard: renderDashboard,
     learn: renderLearnSql,
     playground: renderPlayground,
@@ -566,170 +895,601 @@ function renderCurrentPage() {
     assessment: renderAssessment,
     progress: renderProgress,
     resources: renderResources,
+    'py-learn': renderPythonLearn,
+    'py-playground': renderPythonPlayground,
+    'py-practice': renderPythonPractice,
+    'py-levels': renderPythonLevels,
+    'py-datasets': renderPythonDatasets,
+    'py-domains': renderPythonDomains,
+    'py-challenges': renderPythonChallenges,
+    'py-interview': renderPythonInterview,
+    'py-assessment': renderPythonAssessment,
+    'py-progress': renderPythonProgress,
+    'py-resources': renderPythonResources,
     settings: renderSettings
   };
-  (renderers[CURRENT_PAGE] || renderDashboard)(main);
+
+  // Inject mobile quick-subnav bar on SQL / Python views for < lg devices
+  const mobileSubnavHtml = (mod === 'sql' || mod === 'python')
+    ? `<div class="lg:hidden mb-3 -mx-1 px-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+        ${(mod === 'sql' ? SQL_NAV_ITEMS : PYTHON_NAV_ITEMS).map(item => {
+          const active = item.id === CURRENT_PAGE;
+          const actCls = mod === 'python'
+            ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+            : 'bg-blue-600 text-white border-blue-500 font-semibold';
+          return `<button onclick="navigate('${item.id}')" class="shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] border transition ${active ? actCls : 'bg-slate-900/70 border-slate-700/70 text-slate-300'}">${escapeHtml(item.label)}</button>`;
+        }).join('')}
+      </div>`
+    : '';
+
+  const pageBody = document.createElement('div');
+  main.innerHTML = mobileSubnavHtml;
+  main.appendChild(pageBody);
+  (renderers[CURRENT_PAGE] || renderHome)(pageBody);
   if (window.lucide) lucide.createIcons();
 }
 
-// ==================== PAGE 1: DASHBOARD ====================
+// ==================== PAGE 0: PLATFORM HOMEPAGE (ENVIRONMENT SELECTION ONLY) ====================
+function renderHome(el) {
+  el.innerHTML = `
+    <div class="space-y-6 py-1 sm:py-2">
+      <!-- Platform Hero -->
+      <section class="rounded-2xl p-6 sm:p-8 bg-gradient-to-br from-blue-600/20 via-indigo-600/15 to-amber-500/10 border border-blue-500/25">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div class="flex items-start gap-4 max-w-2xl">
+            <img src="logo.svg" alt="KQube Logo" class="w-14 h-14 sm:w-16 sm:h-16 shrink-0 drop-shadow-xl" />
+            <div class="space-y-1.5">
+              <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-500/15 border border-blue-500/30 text-[11px] font-semibold text-blue-300">
+                <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Welcome, ${escapeHtml(USERS[CURRENT_USER]?.name || 'Learner')}
+              </div>
+              <h2 class="text-2xl sm:text-3xl font-extrabold tracking-tight">KQube – Practice &amp; Learning Platform</h2>
+              <p class="text-sm sm:text-base text-slate-300 font-medium">Learn. Practice. Improve. Master Your Skills.</p>
+              <p class="text-xs sm:text-sm text-slate-400 leading-relaxed">Select a practice environment below to start learning concepts, writing code in an interactive workspace, and solving practical challenges.</p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button onclick="navigate('dashboard')" class="px-4 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-semibold flex items-center gap-2 transition">
+              <i data-lucide="layout-dashboard" class="w-4 h-4 text-blue-400"></i> Dashboard
+            </button>
+            <button onclick="navigate('settings')" class="px-4 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-semibold flex items-center gap-2 transition">
+              <i data-lucide="settings" class="w-4 h-4 text-purple-400"></i> Settings
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Two Main Practice Environment Cards -->
+      <section class="space-y-3">
+        <div class="px-1">
+          <h3 class="text-base sm:text-lg font-bold">Choose Your Practice Environment</h3>
+          <p class="text-xs text-slate-400">Open either independent learning track below to get started.</p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <!-- Option 1: SQL Practice -->
+          <div class="kqube-home-card card-surface rounded-2xl p-6 border border-blue-500/30 hover:border-blue-400/70 flex flex-col justify-between gap-6">
+            <div class="space-y-4">
+              <div class="flex items-start justify-between gap-3">
+                <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-600/25 to-indigo-600/25 border border-blue-500/40 flex items-center justify-center text-blue-400 shrink-0">
+                  <i data-lucide="database" class="w-7 h-7"></i>
+                </div>
+                <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Interactive SQLite Engine</span>
+              </div>
+              <div>
+                <h4 class="text-xl font-bold tracking-tight">SQL Practice</h4>
+                <p class="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed">Learn SQL step by step, run live queries in the SQL Playground, explore multi-table databases, solve topic-wise &amp; database-wise practice problems, and prepare for SQL interviews.</p>
+              </div>
+              <div class="flex flex-wrap gap-1.5 text-[11px] text-slate-300">
+                <span class="px-2.5 py-1 rounded-lg bg-slate-900/60 border border-slate-800">Learn SQL</span>
+                <span class="px-2.5 py-1 rounded-lg bg-slate-900/60 border border-slate-800">SQL Playground</span>
+                <span class="px-2.5 py-1 rounded-lg bg-slate-900/60 border border-slate-800">Practice Questions</span>
+                <span class="px-2.5 py-1 rounded-lg bg-slate-900/60 border border-slate-800">9 Live Databases</span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5 pt-3 border-t border-slate-800/80">
+              <button onclick="navigate('sql')" class="flex-1 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20 transition">
+                <span>Explore SQL</span>
+                <i data-lucide="arrow-right" class="w-4 h-4"></i>
+              </button>
+              <button onclick="navigate('learn')" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Learn SQL</button>
+              <button onclick="navigate('playground')" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Playground</button>
+            </div>
+          </div>
+
+          <!-- Option 2: Python Practice -->
+          <div class="kqube-home-card card-surface rounded-2xl p-6 border border-amber-500/30 hover:border-amber-400/70 flex flex-col justify-between gap-6">
+            <div class="space-y-4">
+              <div class="flex items-start justify-between gap-3">
+                <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-500/20 to-sky-500/20 border border-amber-500/40 flex items-center justify-center shrink-0">
+                  ${pythonIconSvg('w-8 h-8')}
+                </div>
+                <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">Interactive Pyodide Engine</span>
+              </div>
+              <div>
+                <h4 class="text-xl font-bold tracking-tight">Python Practice</h4>
+                <p class="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed">Master Python fundamentals, NumPy, pandas, data cleaning, and Matplotlib charts with 11 structured PPT lessons, live sandbox execution, and 100 topic-wise questions.</p>
+              </div>
+              <div class="flex flex-wrap gap-1.5 text-[11px] text-slate-300">
+                <span class="px-2.5 py-1 rounded-lg bg-slate-900/60 border border-slate-800">Learn Python</span>
+                <span class="px-2.5 py-1 rounded-lg bg-slate-900/60 border border-slate-800">Python Playground</span>
+                <span class="px-2.5 py-1 rounded-lg bg-slate-900/60 border border-slate-800">100 Practice Qs</span>
+                <span class="px-2.5 py-1 rounded-lg bg-slate-900/60 border border-slate-800">NumPy, pandas &amp; Charts</span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5 pt-3 border-t border-slate-800/80">
+              <button onclick="navigate('python')" class="flex-1 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition">
+                <span>Explore Python</span>
+                <i data-lucide="arrow-right" class="w-4 h-4"></i>
+              </button>
+              <button onclick="navigate('py-playground')" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Playground</button>
+              <button onclick="navigate('py-practice')" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Practice</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Common Platform Navigation Strip -->
+      <section class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <button onclick="navigate('dashboard')" class="card-surface rounded-xl p-4 text-left hover:border-blue-500/50 transition flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-blue-500/15 text-blue-400 flex items-center justify-center shrink-0"><i data-lucide="layout-dashboard" class="w-5 h-5"></i></div>
+            <div>
+              <div class="text-sm font-bold">Open Learning Dashboard</div>
+              <div class="text-xs text-slate-400">View your combined SQL &amp; Python progress report, charts, and activity.</div>
+            </div>
+          </div>
+          <i data-lucide="chevron-right" class="w-4 h-4 text-slate-400 shrink-0"></i>
+        </button>
+        <button onclick="navigate('settings')" class="card-surface rounded-xl p-4 text-left hover:border-purple-500/50 transition flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-purple-500/15 text-purple-400 flex items-center justify-center shrink-0"><i data-lucide="settings" class="w-5 h-5"></i></div>
+            <div>
+              <div class="text-sm font-bold">Platform Settings &amp; Profiles</div>
+              <div class="text-xs text-slate-400">Switch learner profiles, change Dark/Light mode, or export backups.</div>
+            </div>
+          </div>
+          <i data-lucide="chevron-right" class="w-4 h-4 text-slate-400 shrink-0"></i>
+        </button>
+      </section>
+    </div>`;
+}
+
+// ==================== PAGE 1: COMMON PLATFORM DASHBOARD (6-SECTION REPORT) ====================
+function getRealCompletedTimeline() {
+  const countsByDate = {};
+  Object.values(STATE.questionResults || {}).forEach(r => {
+    const dt = r.firstSolvedAt || (r.status === 'correct' ? r.updatedAt : null);
+    if (r.status === 'correct' && dt) {
+      const d = dt.slice(0, 10);
+      countsByDate[d] = countsByDate[d] || { sql: 0, python: 0 };
+      countsByDate[d].sql++;
+    }
+  });
+  Object.values(STATE.pythonQuestionResults || {}).forEach(r => {
+    const dt = r.firstSolvedAt || (r.status === 'correct' ? r.updatedAt : null);
+    if (r.status === 'correct' && dt) {
+      const d = dt.slice(0, 10);
+      countsByDate[d] = countsByDate[d] || { sql: 0, python: 0 };
+      countsByDate[d].python++;
+    }
+  });
+  const dates = Object.keys(countsByDate).sort();
+  return { dates, countsByDate };
+}
+
+function getRealActivityTimeline() {
+  const countsByDate = {};
+  if (STATE.dailyStats) {
+    Object.entries(STATE.dailyStats).forEach(([d, v]) => {
+      countsByDate[d] = (countsByDate[d] || 0) + (v.activities || 0);
+    });
+  }
+  (STATE.activities || []).forEach(a => {
+    const d = a.date || STATE.lastActiveDate;
+    if (d && !STATE.dailyStats?.[d]) {
+      countsByDate[d] = (countsByDate[d] || 0) + 1;
+    }
+  });
+  [...Object.values(STATE.questionResults || {}), ...Object.values(STATE.pythonQuestionResults || {})].forEach(r => {
+    if (r.updatedAt) {
+      const d = r.updatedAt.slice(0, 10);
+      if (!countsByDate[d]) countsByDate[d] = Number(r.attempts || 1);
+    }
+  });
+  const dates = Object.keys(countsByDate).sort();
+  return { dates, countsByDate };
+}
+
 function renderDashboard(el) {
-  const m = computeMetrics();
+  const p = getPlatformProgress();
+  const m = p.sql;
+  const pm = p.python;
   const nextTopic = CURRICULUM.find(t => !STATE.completedTopics.includes(t.id)) || CURRICULUM[0];
   const nextQ = QUESTIONS.find(q => !STATE.questionResults[q.id] || STATE.questionResults[q.id].status !== 'correct') || QUESTIONS[0];
-  const nextChallenge = CHALLENGES[0];
+
+  const pyCompletionPct = pm.totalQuestions > 0 ? Math.round((pm.correct / pm.totalQuestions) * 100) : 0;
+  const completedTimeline = getRealCompletedTimeline();
+  const activityTimeline = getRealActivityTimeline();
 
   el.innerHTML = `
-    <div class="space-y-4 sm:space-y-6">
-      <div class="rounded-2xl p-4 sm:p-6 bg-gradient-to-r from-blue-600/20 via-purple-600/15 to-slate-900/60 border border-blue-500/25 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+    <div class="space-y-6">
+      <!-- Platform Dashboard Banner -->
+      <div class="rounded-2xl p-4 sm:p-6 bg-gradient-to-r from-blue-600/20 via-purple-600/15 to-amber-500/10 border border-blue-500/25 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div class="flex items-start gap-3 sm:gap-3.5">
-          <img src="logo.svg" alt="KQube Learning Lab Logo" class="w-10 h-10 sm:w-12 sm:h-12 shrink-0 drop-shadow-lg mt-0.5" />
+          <img src="logo.svg" alt="KQube Logo" class="w-10 h-10 sm:w-12 sm:h-12 shrink-0 drop-shadow-lg mt-0.5" />
           <div class="min-w-0">
             <div class="inline-flex items-center gap-2 text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-blue-400 mb-1">
-              <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Welcome back, ${escapeHtml(USERS[CURRENT_USER].name)}
+              <i data-lucide="layout-dashboard" class="w-3.5 h-3.5"></i> KQube Common Dashboard • ${escapeHtml(USERS[CURRENT_USER].name)}
             </div>
-            <h2 class="text-xl sm:text-2xl font-bold tracking-tight">KQube Learning Lab</h2>
-            <p class="text-xs sm:text-sm text-slate-400 mt-1">Learn SQL. Practice Queries. Solve Business Problems. Crack Interviews. — Structured from Beginner to Interview Mastery across 9 Live Databases.</p>
+            <h2 class="text-xl sm:text-2xl font-bold tracking-tight">Complete Learning &amp; Practice Progress Report</h2>
+            <p class="text-xs sm:text-sm text-slate-300 mt-1">Combined real-time tracking across SQL Practice and Python Practice. Skill Level: <strong>${m.skillLevel}</strong></p>
           </div>
         </div>
-        <div class="grid grid-cols-1 sm:flex sm:flex-wrap gap-2">
-          <button onclick="openTopic('${nextTopic.id}')" class="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-medium flex items-center gap-2"><i data-lucide="book-open" class="w-4 h-4"></i> Continue Learning</button>
-          <button onclick="openQuestion('${nextQ.id}')" class="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs sm:text-sm font-medium flex items-center gap-2"><i data-lucide="play" class="w-4 h-4"></i> Resume Practice</button>
-          <button onclick="navigate('playground')" class="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-medium flex items-center gap-2"><i data-lucide="terminal" class="w-4 h-4"></i> Open Playground</button>
+        <div class="flex flex-wrap gap-2 shrink-0">
+          <button onclick="openTopic('${nextTopic.id}')" class="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5"><i data-lucide="database" class="w-4 h-4"></i> Continue SQL</button>
+          <button onclick="openQuestion('${nextQ.id}')" class="px-3.5 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold flex items-center gap-1.5"><i data-lucide="play" class="w-4 h-4"></i> Solve Next SQL</button>
+          <button onclick="navigate('python')" class="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"><i data-lucide="code-2" class="w-4 h-4"></i> Python Module</button>
         </div>
       </div>
 
-      <!-- KPI Grid -->
-      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
-        ${kpiCard('Topics Completed', `${m.completedTopics}/${m.totalTopics}`, 'book-open', 'blue')}
-        ${kpiCard('Questions Attempted', `${m.attempted}/${m.totalQuestions}`, 'code-2', 'purple')}
-        ${kpiCard('Correct / Incorrect', `${m.correct} / ${m.incorrect}`, 'check-circle-2', 'emerald')}
-        ${kpiCard('Overall Accuracy', `${m.accuracy}%`, 'percent', 'amber')}
-        <div class="col-span-2 sm:col-span-1">${kpiCard('Sessions / Streak', `${STATE.sessions} / ${STATE.streakDays}d`, 'flame', 'rose')}</div>
-      </div>
+      <!-- SECTION 1: OVERALL OVERVIEW -->
+      <section class="space-y-3">
+        <div class="flex items-center justify-between px-1">
+          <h3 class="text-sm sm:text-base font-bold flex items-center gap-2"><span class="w-2 h-2 rounded-full bg-blue-500"></span> 1. Overall Learning Overview</h3>
+          <span class="text-xs text-slate-400">${p.completedModules}/${p.totalModules} modules completed • ${STATE.sessions} sessions • ${STATE.streakDays}d streak</span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
+          ${kpiCard('Total Learning Modules', `${p.completedModules}/${p.totalModules}`, 'book-open', 'blue')}
+          ${kpiCard('Total Available Questions', p.totalQuestions, 'list-checks', 'purple')}
+          ${kpiCard('Questions Attempted', p.totalAttempted, 'edit-3', 'amber')}
+          ${kpiCard('Questions Solved', p.totalSolved, 'check-circle-2', 'emerald')}
+          ${kpiCard('Overall Completion', `${p.combinedCompletionPct}%`, 'trending-up', 'blue')}
+          ${kpiCard('Overall Accuracy', p.totalSubmissions ? `${p.combinedAccuracyPct}%` : '—', 'target', 'purple')}
+        </div>
+      </section>
 
-      <!-- Current Skill Level Banner -->
-      <div class="card-surface rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400 shrink-0"><i data-lucide="award" class="w-5 h-5"></i></div>
+      <!-- SECTION 2: COMBINED PROGRESS (SQL vs PYTHON) -->
+      <section class="card-surface rounded-2xl p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div class="text-xs text-slate-400">My Current SQL Skill Level</div>
-            <div class="font-semibold text-sm sm:text-base">${m.skillLevel}</div>
+            <h3 class="text-sm sm:text-base font-bold">2. Combined Learning Progress (Weighted Across Modules)</h3>
+            <p class="text-xs text-slate-400">Weighted directly by solved vs total eligible questions across active KQube environments.</p>
           </div>
-        </div>
-        <button onclick="navigate('assessment')" class="w-full sm:w-auto text-center px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Take Self Assessment →</button>
-      </div>
-
-      <!-- 4 Live Charts -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div class="card-surface rounded-xl p-4 min-w-0">
-          <h3 class="text-sm font-semibold mb-3">Overall Learning Progress</h3>
-          <div class="relative h-52 sm:h-60"><canvas id="dash-chart-progress"></canvas></div>
-        </div>
-        <div class="card-surface rounded-xl p-4 min-w-0">
-          <h3 class="text-sm font-semibold mb-3">Topic-Wise Accuracy (%)</h3>
-          <div class="relative h-52 sm:h-60"><canvas id="dash-chart-topics"></canvas></div>
-        </div>
-        <div class="card-surface rounded-xl p-4 min-w-0">
-          <h3 class="text-sm font-semibold mb-3">Practice Performance by Difficulty</h3>
-          <div class="relative h-52 sm:h-60"><canvas id="dash-chart-levels"></canvas></div>
-        </div>
-        <div class="card-surface rounded-xl p-4 min-w-0">
-          <h3 class="text-sm font-semibold mb-3">Assessment Scores Over Time</h3>
-          <div class="relative h-52 sm:h-60"><canvas id="dash-chart-assess"></canvas></div>
-        </div>
-      </div>
-
-      <!-- Actionable Cards -->
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div class="card-surface rounded-xl p-4 space-y-3">
-          <h3 class="text-sm font-semibold flex items-center gap-2"><i data-lucide="compass" class="w-4 h-4 text-blue-400"></i> Recommended Learning & Practice</h3>
-          <div class="space-y-2">
-            <button onclick="openLevel(1)" class="w-full text-left p-3 rounded-lg bg-slate-800/50 hover:bg-slate-800 border border-slate-700/60 transition">
-              <div class="text-xs font-semibold text-emerald-400">Level 1 • Beginner</div>
-              <div class="text-sm font-medium mt-0.5">Day 1–2 Course Fundamentals (shop_db)</div>
-            </button>
-            <button onclick="openLevel(2)" class="w-full text-left p-3 rounded-lg bg-slate-800/50 hover:bg-slate-800 border border-slate-700/60 transition">
-              <div class="text-xs font-semibold text-blue-400">Level 2 • Intermediate</div>
-              <div class="text-sm font-medium mt-0.5">GROUP BY, HAVING & Multi-Table Joins</div>
-            </button>
-            <button onclick="openChallenge('${nextChallenge.id}')" class="w-full text-left p-3 rounded-lg bg-slate-800/50 hover:bg-slate-800 border border-slate-700/60 transition">
-              <div class="text-xs font-semibold text-purple-400">Recommended Next Challenge</div>
-              <div class="text-sm font-medium mt-0.5">${nextChallenge.title}</div>
-            </button>
+          <div class="flex items-center gap-3 text-xs">
+            <span>Completed: <strong class="text-emerald-400">${p.totalSolved}</strong></span>
+            <span>Remaining: <strong class="text-amber-400">${p.totalRemaining}</strong></span>
+            <span>Combined: <strong class="text-blue-400">${p.combinedCompletionPct}%</strong></span>
           </div>
         </div>
 
-        <div class="card-surface rounded-xl p-4 space-y-3">
-          <h3 class="text-sm font-semibold flex items-center gap-2"><i data-lucide="alert-triangle" class="w-4 h-4 text-amber-400"></i> Weak Topics & Focus Areas</h3>
-          ${m.weakTopics.length ? m.weakTopics.map(w => `
-            <div class="flex items-center justify-between p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20">
-              <span class="text-xs font-medium">${w.topic}</span>
-              <span class="text-xs font-mono text-amber-400">${w.acc}%</span>
-            </div>`).join('') : '<p class="text-xs text-slate-400">No weak topics flagged yet! Attempt practice questions or an assessment to identify topics that need extra practice.</p>'}
-          <div class="pt-2 border-t border-slate-800">
-            <div class="text-xs font-semibold text-slate-400 mb-2">Recently Attempted Questions</div>
-            ${Object.entries(STATE.questionResults).slice(-3).reverse().map(([qid, r]) => {
-              const q = QUESTIONS.find(x => x.id === qid);
-              if (!q) return '';
-              return `<button onclick="openQuestion('${qid}')" class="w-full flex items-center justify-between py-1.5 text-xs hover:text-blue-400">
-                <span class="truncate pr-2">${q.title}</span>
-                <span class="${r.status === 'correct' ? 'text-emerald-400' : r.status === 'partial' ? 'text-amber-400' : 'text-rose-400'} font-mono">${r.score}/${r.maxMarks}</span>
-              </button>`;
-            }).join('') || '<p class="text-xs text-slate-500">No questions attempted yet.</p>'}
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+          <div class="lg:col-span-7 space-y-3.5">
+            <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1.5">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-semibold text-blue-300">Combined Platform Progress (${p.totalSolved} / ${p.totalQuestions} questions)</span>
+                <span class="font-mono font-bold text-blue-400">${p.combinedCompletionPct}%</span>
+              </div>
+              <div class="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden"><div class="h-full bg-gradient-to-r from-blue-500 to-emerald-500 transition-all" style="width:${p.combinedCompletionPct}%"></div></div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1.5">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-semibold text-emerald-300">SQL Practice (${m.correct} / ${m.totalQuestions} solved)</span>
+                <span class="font-mono font-bold text-emerald-400">${m.completionPct}%</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden"><div class="h-full bg-emerald-500 transition-all" style="width:${m.completionPct}%"></div></div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1.5">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-semibold text-amber-300">Python Practice ${pm.hasContent ? `(${pm.correct} / ${pm.totalQuestions} solved)` : '— Content Pending'}</span>
+                <span class="font-mono font-bold text-amber-300">${pm.hasContent ? `${pyCompletionPct}%` : 'Not Started'}</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden"><div class="h-full bg-amber-400 transition-all" style="width:${pyCompletionPct}%"></div></div>
+            </div>
+          </div>
+
+          <div class="lg:col-span-5 relative h-52 min-w-0">
+            <canvas id="dash-chart-combined"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 3: SQL PROGRESS REPORT -->
+      <section class="card-surface rounded-2xl p-4 sm:p-5 space-y-4 border border-blue-500/25">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-blue-400">3. SQL Progress Report</div>
+            <h3 class="text-base sm:text-lg font-bold">SQL Practice Detailed Breakdown</h3>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="navigate('progress')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Open SQL My Progress</button>
+            <button onclick="navigate('practice')" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">Practice SQL →</button>
           </div>
         </div>
 
-        <div class="card-surface rounded-xl p-4 space-y-3">
-          <h3 class="text-sm font-semibold flex items-center gap-2"><i data-lucide="activity" class="w-4 h-4 text-emerald-400"></i> Recent Activities</h3>
-          <div class="space-y-2 max-h-56 overflow-y-auto">
-            ${STATE.activities.length ? STATE.activities.slice(0, 8).map(a => `
-              <div class="flex items-start justify-between gap-2 text-xs p-2 rounded-lg bg-slate-800/40">
-                <div><div class="font-medium">${escapeHtml(a.label)}</div><div class="text-slate-400">${escapeHtml(a.detail)}</div></div>
-                <span class="text-slate-500 shrink-0">${a.time}</span>
-              </div>`).join('') : '<p class="text-xs text-slate-400">Your live activity feed updates automatically as you complete lessons, run SQL queries, and solve problems.</p>'}
+        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-center">
+          <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Topics</div><div class="text-sm font-bold text-blue-400">${m.completedTopics}/${m.totalTopics}</div></div>
+          <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Total Qs</div><div class="text-sm font-bold">${m.totalQuestions}</div></div>
+          <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Attempted</div><div class="text-sm font-bold text-purple-400">${m.attempted}</div></div>
+          <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Solved</div><div class="text-sm font-bold text-emerald-400">${m.correct}</div></div>
+          <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Remaining</div><div class="text-sm font-bold text-amber-400">${m.remaining}</div></div>
+          <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Correct / Wrong</div><div class="text-sm font-bold">${m.correct} / ${m.incorrect + m.partial}</div></div>
+          <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Completion</div><div class="text-sm font-bold text-emerald-400">${m.completionPct}%</div></div>
+          <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Accuracy</div><div class="text-sm font-bold text-blue-400">${m.totalSubmissions ? m.accuracy + '%' : '—'}</div></div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div class="p-3.5 rounded-xl bg-slate-900/50 border border-slate-800 min-w-0">
+            <h4 class="text-xs font-bold mb-2">SQL Topic-Wise Completion &amp; Accuracy (%)</h4>
+            <div class="relative h-56"><canvas id="dash-chart-sql-topics"></canvas></div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-900/50 border border-slate-800 min-w-0">
+            <h4 class="text-xs font-bold mb-2">SQL Assessment Scores Over Time</h4>
+            <div class="relative h-56"><canvas id="dash-chart-assess"></canvas></div>
           </div>
         </div>
-      </div>
+      </section>
+
+      <!-- SECTION 4: PYTHON PROGRESS REPORT -->
+      <section class="card-surface rounded-2xl p-4 sm:p-5 space-y-3 border border-amber-500/25">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <div class="w-9 h-9 rounded-lg bg-amber-500/15 flex items-center justify-center shrink-0">${pythonIconSvg('w-6 h-6')}</div>
+            <div>
+              <div class="text-[11px] font-semibold uppercase tracking-wider text-amber-400">4. Python Progress Report</div>
+              <h3 class="text-base sm:text-lg font-bold">${pm.hasContent ? 'Python Practice Detailed Breakdown' : 'Python Progress – Not Started'}</h3>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="navigate('py-progress')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Open Python My Progress</button>
+            <button onclick="navigate('python')" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold">Practice Python →</button>
+          </div>
+        </div>
+        ${pm.hasContent ? `
+          <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-center">
+            <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Topics</div><div class="text-sm font-bold text-amber-400">${pm.completedTopics}/${pm.totalTopics}</div></div>
+            <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Total Qs</div><div class="text-sm font-bold">${pm.totalQuestions}</div></div>
+            <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Attempted</div><div class="text-sm font-bold text-purple-400">${pm.attempted}</div></div>
+            <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Solved</div><div class="text-sm font-bold text-emerald-400">${pm.correct}</div></div>
+            <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Remaining</div><div class="text-sm font-bold text-amber-400">${pm.remaining}</div></div>
+            <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Correct / Wrong</div><div class="text-sm font-bold">${pm.correct} / ${pm.incorrect + pm.partial}</div></div>
+            <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Completion</div><div class="text-sm font-bold text-emerald-400">${pyCompletionPct}%</div></div>
+            <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800"><div class="text-[10px] text-slate-400">Accuracy</div><div class="text-sm font-bold text-sky-400">${pm.totalSubmissions ? pm.accuracy + '%' : '—'}</div></div>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+            <div class="p-3.5 rounded-xl bg-slate-900/50 border border-slate-800 min-w-0">
+              <h4 class="text-xs font-bold mb-2">Python Topic-Wise Completion &amp; Accuracy (%)</h4>
+              <div class="relative h-56"><canvas id="dash-chart-py-topics"></canvas></div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-900/50 border border-slate-800 min-w-0">
+              <h4 class="text-xs font-bold mb-2">Python Difficulty-Wise Progress (Solved vs Total)</h4>
+              <div class="relative h-56"><canvas id="dash-chart-py-diff"></canvas></div>
+            </div>
+          </div>` : `
+          <div class="p-4 rounded-xl bg-slate-900/50 border border-dashed border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-1">
+              <div class="text-xs font-semibold text-amber-300">Python Progress – Not Started (Content Pending)</div>
+              <p class="text-xs text-slate-400">No Python topics or questions have been added yet. Once Python content is uploaded, topic progress, solved counts, and Python performance charts will render automatically in this section.</p>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 text-[11px] font-semibold shrink-0">0 Topics • 0 Questions</span>
+          </div>`}
+      </section>
+
+      <!-- SECTION 5: LEARNING ACTIVITY -->
+      <section class="space-y-3">
+        <div class="px-1"><h3 class="text-sm sm:text-base font-bold">5. Learning Activity</h3></div>
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div class="card-surface rounded-xl p-4 min-w-0 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <h4 class="text-xs sm:text-sm font-semibold">Daily Learning Activity</h4>
+              <span class="text-[10px] text-slate-400">${STATE.activities.length} actions logged</span>
+            </div>
+            ${activityTimeline.dates.length
+              ? `<div class="relative h-52"><canvas id="dash-chart-activity"></canvas></div>`
+              : `<div class="h-52 flex flex-col items-center justify-center text-center p-4 rounded-xl bg-slate-900/50 border border-dashed border-slate-800 space-y-1.5">
+                  <i data-lucide="activity" class="w-6 h-6 text-slate-500"></i>
+                  <div class="text-xs font-semibold text-slate-300">No Activity Logged Yet</div>
+                  <p class="text-[11px] text-slate-400">Run queries, complete lessons, or submit answers to plot real daily activity.</p>
+                </div>`}
+          </div>
+
+          <div class="card-surface rounded-xl p-4 min-w-0 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <h4 class="text-xs sm:text-sm font-semibold">Questions Solved Over Time</h4>
+              <span class="text-[10px] text-slate-400">${p.totalSolved} total solved</span>
+            </div>
+            ${completedTimeline.dates.length
+              ? `<div class="relative h-52"><canvas id="dash-chart-completed"></canvas></div>`
+              : `<div class="h-52 flex flex-col items-center justify-center text-center p-4 rounded-xl bg-slate-900/50 border border-dashed border-slate-800 space-y-1.5">
+                  <i data-lucide="check-circle-2" class="w-6 h-6 text-slate-500"></i>
+                  <div class="text-xs font-semibold text-slate-300">No Solved Questions Yet</div>
+                  <p class="text-[11px] text-slate-400">Submit a correct SQL solution to record and plot completions by date.</p>
+                </div>`}
+          </div>
+
+          <div class="card-surface rounded-xl p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <h4 class="text-xs sm:text-sm font-semibold flex items-center gap-1.5"><i data-lucide="clock" class="w-4 h-4 text-emerald-400"></i> Recent Learning Activity</h4>
+              <span class="text-[10px] text-slate-400">Live log</span>
+            </div>
+            <div class="space-y-2 max-h-52 overflow-y-auto">
+              ${STATE.activities.length ? STATE.activities.slice(0, 8).map(a => `
+                <div class="flex items-start justify-between gap-2 text-xs p-2 rounded-lg bg-slate-800/40">
+                  <div class="min-w-0">
+                    <div class="font-medium truncate">${escapeHtml(a.label)}</div>
+                    <div class="text-slate-400 truncate">${escapeHtml(a.detail)}</div>
+                  </div>
+                  <span class="text-slate-500 shrink-0">${escapeHtml(a.time)}</span>
+                </div>`).join('') : '<p class="text-xs text-slate-400">No recent actions recorded yet.</p>'}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 6: PERFORMANCE ANALYTICS -->
+      <section class="space-y-3">
+        <div class="px-1"><h3 class="text-sm sm:text-base font-bold">6. Performance Analytics</h3></div>
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div class="card-surface rounded-xl p-4 min-w-0 space-y-2">
+            <h4 class="text-xs sm:text-sm font-semibold">Difficulty-Wise Progress (Solved vs Total)</h4>
+            <div class="relative h-52"><canvas id="dash-chart-difficulty"></canvas></div>
+          </div>
+
+          <div class="card-surface rounded-xl p-4 min-w-0 space-y-2">
+            <h4 class="text-xs sm:text-sm font-semibold">Module Comparison (SQL vs Python)</h4>
+            <div class="relative h-52"><canvas id="dash-chart-comparison"></canvas></div>
+          </div>
+
+          <div class="card-surface rounded-xl p-4 space-y-3">
+            <h4 class="text-xs sm:text-sm font-semibold flex items-center gap-2"><i data-lucide="alert-triangle" class="w-4 h-4 text-amber-400"></i> Focus Areas &amp; Recent Submissions</h4>
+            ${[...m.weakTopics.map(w => ({ ...w, mod: 'SQL' })), ...(pm.weakTopics || []).map(w => ({ ...w, mod: 'Python' }))].map(w => `
+              <div class="flex items-center justify-between p-2 rounded-lg bg-amber-500/10 border border-amber-500/20">
+                <span class="text-xs font-medium">[${w.mod}] ${escapeHtml(w.topic)}</span>
+                <span class="text-xs font-mono text-amber-400">${w.acc}%</span>
+              </div>`).join('') || '<p class="text-xs text-slate-400">No weak topics flagged across SQL or Python yet.</p>'}
+            <div class="pt-2 border-t border-slate-800 space-y-1.5">
+              <div class="text-xs font-semibold text-slate-400">Recently Attempted Questions</div>
+              ${[
+                ...Object.entries(STATE.questionResults || {}).filter(([qid]) => m.validIds.has(qid)).map(([qid, r]) => ({ mod: 'SQL', q: QUESTIONS.find(x => x.id === qid), qid, r })),
+                ...Object.entries(STATE.pythonQuestionResults || {}).map(([qid, r]) => ({ mod: 'Python', q: (typeof PYTHON_QUESTIONS !== 'undefined' ? PYTHON_QUESTIONS : []).find(x => x.id === qid), qid, r }))
+              ].filter(x => x.q).sort((a, b) => String(b.r.updatedAt || '').localeCompare(String(a.r.updatedAt || ''))).slice(0, 4).map(({ mod, q, qid, r }) => `
+                <button onclick="${mod === 'SQL' ? `openQuestion('${qid}')` : `openPythonQuestion('${qid}')`}" class="w-full flex items-center justify-between py-1 text-xs hover:text-blue-400">
+                  <span class="truncate pr-2"><span class="text-[10px] font-mono ${mod === 'SQL' ? 'text-blue-400' : 'text-amber-400'} mr-1">[${mod}]</span>${escapeHtml(q.title)}</span>
+                  <span class="${r.status === 'correct' ? 'text-emerald-400' : r.status === 'partial' ? 'text-amber-400' : 'text-rose-400'} font-mono">${r.score}/${r.maxMarks}</span>
+                </button>`).join('') || '<p class="text-xs text-slate-500">No questions submitted yet.</p>'}
+            </div>
+          </div>
+        </div>
+      </section>
     </div>`;
 
   if (window.Chart) {
     const textColor = STATE.theme === 'light' ? '#334155' : '#94a3b8';
     const gridColor = STATE.theme === 'light' ? 'rgba(148,163,184,0.2)' : 'rgba(148,163,184,0.12)';
 
-    CHARTS.p1 = new Chart(document.getElementById('dash-chart-progress'), {
+    // Combined Progress Doughnut
+    CHARTS.p1 = new Chart(document.getElementById('dash-chart-combined'), {
       type: 'doughnut',
       data: {
-        labels: ['Completed Topics', 'Remaining Topics', 'Solved Questions', 'Unsolved Questions'],
-        datasets: [{ data: [m.completedTopics, Math.max(0, m.totalTopics - m.completedTopics), m.correct, Math.max(0, m.totalQuestions - m.correct)], backgroundColor: ['#3b82f6', '#1e293b', '#10b981', '#334155'], borderWidth: 0 }]
+        labels: ['SQL Solved', 'SQL Remaining', 'Python Solved', 'Python Remaining'],
+        datasets: [{
+          data: [m.correct, m.remaining, pm.correct, Math.max(0, pm.totalQuestions - pm.correct)],
+          backgroundColor: ['#10b981', '#1e293b', '#f59e0b', '#334155'],
+          borderWidth: 0
+        }]
       },
       options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { color: textColor, boxWidth: 10, font: { size: 11 } } } } }
     });
 
+    // SQL Topic-Wise Completion % & Accuracy %
     const tLabels = Object.keys(m.topicStats);
-    const tData = tLabels.map(t => m.topicStats[t].attempted ? Math.round((m.topicStats[t].correct / m.topicStats[t].attempted) * 100) : 0);
-    CHARTS.p2 = new Chart(document.getElementById('dash-chart-topics'), {
+    const tComp = tLabels.map(t => m.topicStats[t].completionPct);
+    const tAcc = tLabels.map(t => m.topicStats[t].accuracyPct);
+    CHARTS.p2 = new Chart(document.getElementById('dash-chart-sql-topics'), {
       type: 'bar',
-      data: { labels: tLabels, datasets: [{ label: 'Accuracy %', data: tData, backgroundColor: '#8b5cf6', borderRadius: 6 }] },
-      options: { responsive: true, maintainAspectRatio: false, scales: { y: { max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { display: false } } }
+      data: {
+        labels: tLabels,
+        datasets: [
+          { label: 'Completion %', data: tComp, backgroundColor: '#10b981', borderRadius: 5 },
+          { label: 'Accuracy %', data: tAcc, backgroundColor: '#8b5cf6', borderRadius: 5 }
+        ]
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 9 } }, grid: { display: false } } }, plugins: { legend: { position: 'bottom', labels: { color: textColor, boxWidth: 10, font: { size: 10 } } } } }
     });
 
-    const lvlLabels = ['L1 Beginner', 'L2 Intermediate', 'L3 Advanced'];
-    const lvlSolved = [1, 2, 3].map(l => QUESTIONS.filter(q => q.level === l && STATE.questionResults[q.id]?.status === 'correct').length);
-    const lvlTotal = [1, 2, 3].map(l => QUESTIONS.filter(q => q.level === l).length);
-    CHARTS.p3 = new Chart(document.getElementById('dash-chart-levels'), {
-      type: 'bar',
-      data: { labels: lvlLabels, datasets: [{ label: 'Solved', data: lvlSolved, backgroundColor: '#10b981', borderRadius: 6 }, { label: 'Total', data: lvlTotal, backgroundColor: 'rgba(59,130,246,0.25)', borderRadius: 6 }] },
-      options: { responsive: true, maintainAspectRatio: false, scales: { y: { ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor }, grid: { display: false } } }, plugins: { legend: { labels: { color: textColor } } } }
-    });
-
+    // SQL Assessment Scores Over Time
     const aLabels = STATE.assessments.length ? STATE.assessments.map((a, i) => `#${i + 1} ${a.category.slice(0, 10)}`) : ['No assessments yet'];
     const aData = STATE.assessments.length ? STATE.assessments.map(a => a.pct) : [0];
-    CHARTS.p4 = new Chart(document.getElementById('dash-chart-assess'), {
+    CHARTS.p3 = new Chart(document.getElementById('dash-chart-assess'), {
       type: 'line',
       data: { labels: aLabels, datasets: [{ label: 'Score %', data: aData, borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,0.15)', fill: true, tension: 0.35 }] },
-      options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor }, grid: { display: false } } }, plugins: { legend: { display: false } } }
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { display: false } } }
     });
+
+    // Daily Learning Activity
+    if (activityTimeline.dates.length) {
+      const aDates = activityTimeline.dates.slice(-10);
+      CHARTS.p4 = new Chart(document.getElementById('dash-chart-activity'), {
+        type: 'bar',
+        data: { labels: aDates, datasets: [{ label: 'Activity Events', data: aDates.map(d => activityTimeline.countsByDate[d]), backgroundColor: '#8b5cf6', borderRadius: 6 }] },
+        options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { precision: 0, color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { display: false } } }
+      });
+    }
+
+    // Questions Solved Over Time
+    if (completedTimeline.dates.length) {
+      const cDates = completedTimeline.dates.slice(-14);
+      CHARTS.p5 = new Chart(document.getElementById('dash-chart-completed'), {
+        type: 'line',
+        data: {
+          labels: cDates,
+          datasets: [
+            { label: 'SQL Solved', data: cDates.map(d => completedTimeline.countsByDate[d].sql), borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.15)', fill: true, tension: 0.3 },
+            { label: 'Python Solved', data: cDates.map(d => completedTimeline.countsByDate[d].python), borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,0.12)', fill: true, tension: 0.3 }
+          ]
+        },
+        options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { precision: 0, color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { position: 'bottom', labels: { color: textColor } } } }
+      });
+    }
+
+    // Combined Difficulty-Wise Progress (Very Easy -> Advanced across SQL + Python)
+    const dLabels = Object.keys(m.difficultyStats);
+    const dSolved = dLabels.map(d => (m.difficultyStats[d]?.solved || 0) + (pm.difficultyStats?.[d]?.solved || 0));
+    const dTotal = dLabels.map(d => (m.difficultyStats[d]?.total || 0) + (pm.difficultyStats?.[d]?.total || 0));
+    CHARTS.p6 = new Chart(document.getElementById('dash-chart-difficulty'), {
+      type: 'bar',
+      data: {
+        labels: dLabels,
+        datasets: [
+          { label: 'Solved (SQL+Py)', data: dSolved, backgroundColor: '#10b981', borderRadius: 5 },
+          { label: 'Total (SQL+Py)', data: dTotal, backgroundColor: 'rgba(59,130,246,0.28)', borderRadius: 5 }
+        ]
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { precision: 0, color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { position: 'bottom', labels: { color: textColor, boxWidth: 10, font: { size: 10 } } } } }
+    });
+
+    // Module Comparison (SQL vs Python)
+    CHARTS.p7 = new Chart(document.getElementById('dash-chart-comparison'), {
+      type: 'bar',
+      data: {
+        labels: ['Modules', 'Total Qs', 'Solved Qs', 'Accuracy %'],
+        datasets: [
+          { label: 'SQL Practice', data: [m.totalTopics, m.totalQuestions, m.correct, m.accuracy], backgroundColor: '#3b82f6', borderRadius: 5 },
+          { label: pm.hasContent ? 'Python Practice' : 'Python (Not Started)', data: [pm.totalTopics, pm.totalQuestions, pm.correct, pm.accuracy], backgroundColor: '#f59e0b', borderRadius: 5 }
+        ]
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { precision: 0, color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { position: 'bottom', labels: { color: textColor, boxWidth: 10, font: { size: 10 } } } } }
+    });
+
+    // Python Charts inside Section 4 (when content active)
+    if (pm.hasContent && document.getElementById('dash-chart-py-topics')) {
+      const pyTLabels = Object.keys(pm.topicStats);
+      CHARTS.p8 = new Chart(document.getElementById('dash-chart-py-topics'), {
+        type: 'bar',
+        data: {
+          labels: pyTLabels.map(t => t.length > 16 ? t.slice(0, 15) + '…' : t),
+          datasets: [
+            { label: 'Completion %', data: pyTLabels.map(t => pm.topicStats[t].completionPct), backgroundColor: '#f59e0b', borderRadius: 5 },
+            { label: 'Accuracy %', data: pyTLabels.map(t => pm.topicStats[t].accuracyPct), backgroundColor: '#38bdf8', borderRadius: 5 }
+          ]
+        },
+        options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 9 } }, grid: { display: false } } }, plugins: { legend: { position: 'bottom', labels: { color: textColor, boxWidth: 10, font: { size: 10 } } } } }
+      });
+      const pyDLabels = Object.keys(pm.difficultyStats);
+      CHARTS.p9 = new Chart(document.getElementById('dash-chart-py-diff'), {
+        type: 'bar',
+        data: {
+          labels: pyDLabels,
+          datasets: [
+            { label: 'Solved', data: pyDLabels.map(d => pm.difficultyStats[d].solved), backgroundColor: '#10b981', borderRadius: 5 },
+            { label: 'Total', data: pyDLabels.map(d => pm.difficultyStats[d].total), backgroundColor: 'rgba(245,158,11,0.28)', borderRadius: 5 }
+          ]
+        },
+        options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { precision: 0, color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { position: 'bottom', labels: { color: textColor, boxWidth: 10, font: { size: 10 } } } } }
+      });
+    }
   }
 }
 
@@ -1386,22 +2146,20 @@ function getEligiblePracticeTopics() {
 }
 
 function getTopicProgressStats(topicTag) {
+  const m = computeMetrics();
+  const s = m.topicStats[topicTag] || { total: 0, attempted: 0, solved: 0, remaining: 0, incorrect: 0, partial: 0, completionPct: 0, accuracyPct: 0 };
   const tQs = QUESTIONS.filter(q => q.topic === topicTag).sort((a, b) => (a.difficultyOrder || 9) - (b.difficultyOrder || 9));
-  let solved = 0, incorrect = 0, partial = 0, attempted = 0;
-  tQs.forEach(q => {
-    const r = STATE.questionResults[q.id];
-    if (r) {
-      attempted++;
-      if (r.status === 'correct') solved++;
-      else if (r.status === 'partial') partial++;
-      else incorrect++;
-    }
-  });
-  const total = tQs.length;
-  const remaining = Math.max(0, total - solved);
-  const completionPct = total ? Math.round((solved / total) * 100) : 0;
-  const accuracyPct = attempted ? Math.round(((solved + partial * 0.5) / attempted) * 100) : 0;
-  return { questions: tQs, total, solved, remaining, attempted, incorrect, partial, completionPct, accuracyPct };
+  return {
+    questions: tQs,
+    total: s.total,
+    solved: s.solved,
+    remaining: s.remaining,
+    attempted: s.attempted,
+    incorrect: s.incorrect,
+    partial: s.partial,
+    completionPct: s.completionPct,
+    accuracyPct: s.accuracyPct
+  };
 }
 
 function resetPracticeFilters() {
@@ -1728,39 +2486,31 @@ function renderPracticeDatabasesHtml() {
 }
 
 function renderPracticeProgressHtml() {
+  const m = computeMetrics();
   const topics = getEligiblePracticeTopics();
   const dbIds = Object.keys(DATABASES);
-  const totalQ = QUESTIONS.length;
-  const results = Object.values(STATE.questionResults);
-  const attemptedQ = results.length;
-  const solvedQ = results.filter(r => r.status === 'correct').length;
-  const incorrectQ = results.filter(r => r.status === 'incorrect').length;
-  const partialQ = results.filter(r => r.status === 'partial').length;
-  const remainingQ = Math.max(0, totalQ - solvedQ);
-  const overallCompletion = totalQ ? Math.round((solvedQ / totalQ) * 100) : 0;
-  const overallAccuracy = attemptedQ ? Math.round(((solvedQ + partialQ * 0.5) / attemptedQ) * 100) : 0;
 
   return `
     <div class="space-y-4">
       <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-        ${kpiCard('Total Questions', totalQ, 'list-checks', 'blue')}
-        ${kpiCard('Solved', solvedQ, 'check-circle-2', 'emerald')}
-        ${kpiCard('Incorrect', incorrectQ + (partialQ ? ` (+${partialQ}◐)` : ''), 'x-circle', 'rose')}
-        ${kpiCard('Remaining', remainingQ, 'clock', 'amber')}
-        ${kpiCard('Completion', `${overallCompletion}%`, 'trending-up', 'purple')}
-        ${kpiCard('Accuracy', attemptedQ ? `${overallAccuracy}%` : '—', 'target', 'blue')}
+        ${kpiCard('Total Questions', m.totalQuestions, 'list-checks', 'blue')}
+        ${kpiCard('Solved', m.correct, 'check-circle-2', 'emerald')}
+        ${kpiCard('Incorrect', m.incorrect + (m.partial ? ` (+${m.partial}◐)` : ''), 'x-circle', 'rose')}
+        ${kpiCard('Remaining', m.remaining, 'clock', 'amber')}
+        ${kpiCard('Completion', `${m.completionPct}%`, 'trending-up', 'purple')}
+        ${kpiCard('Accuracy', m.totalSubmissions ? `${m.accuracy}%` : '—', 'target', 'blue')}
       </div>
 
       <div class="card-surface rounded-xl p-4 sm:p-5 space-y-3">
         <div class="flex items-center justify-between">
           <div>
             <h3 class="text-sm font-bold">Topic-Wise Mastery Breakdown</h3>
-            <p class="text-xs text-slate-400">Track solved, remaining, completion %, and accuracy across every Learning SQL topic.</p>
+            <p class="text-xs text-slate-400">Track solved, remaining, completion %, and submission accuracy across every Learning SQL topic.</p>
           </div>
-          <span class="text-xs font-mono font-bold text-emerald-400">${solvedQ}/${totalQ} (${overallCompletion}%)</span>
+          <span class="text-xs font-mono font-bold text-emerald-400">${m.correct}/${m.totalQuestions} (${m.completionPct}%)</span>
         </div>
         <div class="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden">
-          <div class="h-full bg-gradient-to-r from-blue-500 to-emerald-500 transition-all" style="width:${overallCompletion}%"></div>
+          <div class="h-full bg-gradient-to-r from-blue-500 to-emerald-500 transition-all" style="width:${m.completionPct}%"></div>
         </div>
         <div class="divide-y divide-slate-800/80 pt-1">
           ${topics.map(t => {
@@ -1837,6 +2587,7 @@ function renderQuestionPad(el, qId) {
               <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${lvlCls}">Level ${q.level}: ${q.levelName}</span>
               <button onclick="openTopic('${q.topicModuleId}')" class="px-2 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 text-[11px] font-medium transition" title="Open corresponding Learning SQL lesson">📘 ${escapeHtml(q.topic)} ↗</button>
               <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[11px] font-semibold">${q.marks} Marks</span>
+              <span id="q-pad-status" class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${prevRes?.status === 'correct' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : prevRes ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30' : 'bg-slate-800 text-slate-400'}">${prevRes?.status === 'correct' ? '✓ Solved' : prevRes ? 'Attempted' : 'Not Solved'}</span>
             </div>
             <h2 class="text-lg font-bold">${escapeHtml(q.title)}</h2>
             <div class="text-[11px] text-slate-400">Database: <strong>${escapeHtml(DATABASES[q.db].name)}</strong> (<span class="font-mono">${q.db}</span>) • Source: ${escapeHtml(q.sourceRef)}</div>
@@ -1932,17 +2683,54 @@ function runQuestionSql(qId) {
   document.getElementById('q-eval-output').innerHTML = renderResultTable(res);
 }
 
+function recordQuestionSubmission(q, ev, sql) {
+  syncLatestUserProgress();
+  const prev = STATE.questionResults[q.id] || { attempts: 0, correctSubmissions: 0, firstSolvedAt: null };
+  const nowIso = new Date().toISOString();
+  const today = nowIso.slice(0, 10);
+  const isCorrect = ev.status === 'correct';
+  const prevOkSub = typeof prev.correctSubmissions === 'number'
+    ? prev.correctSubmissions
+    : (prev.status === 'correct' ? 1 : 0);
+
+  STATE.questionResults[q.id] = {
+    status: ev.status,
+    score: ev.score,
+    maxMarks: ev.maxMarks,
+    attempts: (prev.attempts || 0) + 1,
+    correctSubmissions: prevOkSub + (isCorrect ? 1 : 0),
+    lastSql: sql,
+    updatedAt: nowIso,
+    firstSolvedAt: prev.firstSolvedAt || (isCorrect ? nowIso : null)
+  };
+
+  STATE.dailyStats = STATE.dailyStats || {};
+  const dEntry = STATE.dailyStats[today] || { activities: 0, sqlSolved: 0, pythonSolved: 0 };
+  if (isCorrect && !prev.firstSolvedAt) dEntry.sqlSolved = (dEntry.sqlSolved || 0) + 1;
+  STATE.dailyStats[today] = dEntry;
+}
+
 function submitQuestionSql(qId) {
   const q = QUESTIONS.find(x => x.id === qId);
   const sql = document.getElementById('q-editor').value;
+  if (!SQL_READY) {
+    showToast('SQLite WASM engine is still loading — please wait a second.', 'warn');
+    return;
+  }
+  if (!sql.trim()) {
+    showToast('Please enter a SQL query before submitting.', 'warn');
+    return;
+  }
   const ev = evaluateQuery(q, sql);
-  const prev = STATE.questionResults[qId] || { attempts: 0 };
-  STATE.questionResults[qId] = {
-    status: ev.status, score: ev.score, maxMarks: ev.maxMarks,
-    attempts: prev.attempts + 1, lastSql: sql, updatedAt: new Date().toISOString()
-  };
-  logActivity('practice', `Submitted ${q.id.toUpperCase()}: ${ev.status.toUpperCase()}`, `${q.title} (${ev.score}/${ev.maxMarks})`);
+  recordQuestionSubmission(q, ev, sql);
+  logActivity('practice', `Submitted ${q.id.toUpperCase()}: ${ev.status.toUpperCase()}`, `${q.title} (${ev.score}/${ev.maxMarks})`, 'sql');
   saveState();
+
+  const statusBadge = document.getElementById('q-pad-status');
+  if (statusBadge) {
+    statusBadge.textContent = ev.status === 'correct' ? '✓ Solved' : 'Attempted';
+    statusBadge.className = `px-2 py-0.5 rounded-full text-[11px] font-semibold ${ev.status === 'correct' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'}`;
+  }
 
   const bannerCls = ev.status === 'correct'
     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
@@ -2526,6 +3314,7 @@ function finishAssessment() {
     if (sql) {
       attempted++;
       ev = evaluateQuery(q, sql);
+      recordQuestionSubmission(q, ev, sql);
       if (ev.status === 'correct') correct++; else incorrect++;
       obtained += ev.score;
     }
@@ -2544,12 +3333,17 @@ function finishAssessment() {
     ? `Your performance in ${strongTopics.length ? strongTopics.join(', ') : 'attempted topics'} shows progress, while ${weakTopics.join(', ')} needs targeted practice. Review the matching Learn SQL modules and complete those topic practice sets before retaking.`
     : `Excellent work! Your accuracy across ${Object.keys(topicPerf).join(', ')} is strong. You are ready to advance to the next difficulty level or business case challenges.`;
 
-  const report = {
+  const storedReport = {
     id: 'asm_' + Date.now(), category: s.category, date: new Date().toLocaleDateString(),
     totalQuestions: s.questions.length, attempted, correct, incorrect, unanswered: s.questions.length - attempted,
-    score: obtained, maxMarks: totalMarks, pct, timeSec, skillLabel, topicPerf, weakTopics, feedbackMsg, details
+    score: obtained, maxMarks: totalMarks, pct, timeSec, skillLabel, topicPerf, weakTopics, feedbackMsg,
+    details: details.map(d => ({
+      q: { id: d.q.id, title: d.q.title },
+      ev: { status: d.ev.status, score: d.ev.score, maxMarks: d.ev.maxMarks, feedback: d.ev.feedback }
+    }))
   };
-  STATE.assessments.push(report);
+  const report = { ...storedReport, details };
+  STATE.assessments.push(storedReport);
   logActivity('assessment', `Completed ${s.category}`, `Score: ${pct}% (${obtained}/${totalMarks})`);
   saveState();
   ASSESS_SESSION.finishedReport = report;
@@ -2595,39 +3389,75 @@ function renderAssessmentReport(el, r) {
     </div>`;
 }
 
-// ==================== PAGE 11: MY PROGRESS ====================
+// ==================== PAGE 11: MY SQL PROGRESS ====================
 function renderProgress(el) {
   const m = computeMetrics();
   const mins = Math.max(1, Math.round(STATE.secondsSpent / 60));
 
   el.innerHTML = `
     <div class="space-y-5">
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div class="card-surface rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-blue-400">SQL Practice Progress Report</div>
+          <h2 class="text-lg sm:text-xl font-bold mt-0.5">My SQL Mastery &amp; Completion Tracking</h2>
+          <p class="text-xs text-slate-400 mt-0.5">Synchronized with the Common Dashboard and Topic-Wise Practice • Skill: <strong>${m.skillLevel}</strong></p>
+        </div>
+        <button onclick="navigate('dashboard')" class="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">Open Common Dashboard →</button>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         ${kpiCard('Topics Completed', `${m.completedTopics}/${m.totalTopics}`, 'book-open', 'blue')}
         ${kpiCard('Questions Solved', `${m.correct}/${m.totalQuestions}`, 'check-circle-2', 'emerald')}
-        ${kpiCard('Overall Accuracy', `${m.accuracy}%`, 'target', 'purple')}
-        ${kpiCard('Active Learning Time', `${mins} min`, 'clock', 'amber')}
+        ${kpiCard('Attempted / Left', `${m.attempted} / ${m.remaining}`, 'clock', 'amber')}
+        ${kpiCard('Completion %', `${m.completionPct}%`, 'trending-up', 'purple')}
+        ${kpiCard('SQL Accuracy', m.totalSubmissions ? `${m.accuracy}%` : '—', 'target', 'blue')}
+        ${kpiCard('Learning Time', `${mins} min`, 'activity', 'rose')}
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div class="card-surface rounded-xl p-4">
-          <h3 class="text-sm font-semibold mb-3">Domain-Wise Accuracy (%)</h3>
-          <div class="relative h-60"><canvas id="prog-chart-domain"></canvas></div>
+          <h3 class="text-sm font-semibold mb-3">SQL Topic-Wise Completion &amp; Accuracy (%)</h3>
+          <div class="relative h-60"><canvas id="prog-chart-topic"></canvas></div>
         </div>
         <div class="card-surface rounded-xl p-4">
-          <h3 class="text-sm font-semibold mb-3">Topic Mastery Overview (%)</h3>
-          <div class="relative h-60"><canvas id="prog-chart-topic"></canvas></div>
+          <h3 class="text-sm font-semibold mb-3">SQL Domain-Wise Submission Accuracy (%)</h3>
+          <div class="relative h-60"><canvas id="prog-chart-domain"></canvas></div>
+        </div>
+      </div>
+
+      <div class="card-surface rounded-xl p-4 sm:p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-bold">Topic-Wise SQL Completion Breakdown</h3>
+          <span class="text-xs font-mono text-emerald-400">${m.correct}/${m.totalQuestions} solved (${m.completionPct}%)</span>
+        </div>
+        <div class="divide-y divide-slate-800/80">
+          ${Object.entries(m.topicStats).map(([topic, s]) => `
+            <div class="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div class="flex-1 min-w-0 space-y-1">
+                <div class="flex items-center justify-between text-xs font-semibold">
+                  <span>L${s.level} • ${escapeHtml(topic)}</span>
+                  <span class="font-mono text-emerald-400">${s.completionPct}%</span>
+                </div>
+                <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden"><div class="h-full bg-emerald-500" style="width:${s.completionPct}%"></div></div>
+              </div>
+              <div class="flex items-center gap-3 text-xs shrink-0">
+                <span class="text-slate-400">Solved: <strong class="text-emerald-400">${s.solved}/${s.total}</strong></span>
+                <span class="text-slate-400">Left: <strong>${s.remaining}</strong></span>
+                <span class="text-slate-400">Acc: <strong class="text-blue-400">${s.totalSubmissions ? s.accuracyPct + '%' : '—'}</strong></span>
+                <button onclick="selectPracticeTopic('${escapeAttr(topic)}', true)" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium">Practice →</button>
+              </div>
+            </div>`).join('')}
         </div>
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div class="card-surface rounded-xl p-4 space-y-2">
           <h3 class="text-sm font-semibold text-emerald-400">My Strong Areas</h3>
-          ${m.strongTopics.length ? m.strongTopics.map(s => `<div class="flex justify-between text-xs p-2 rounded bg-emerald-500/10"><span>${s.topic}</span><span class="font-mono text-emerald-400">${s.acc}%</span></div>`).join('') : '<p class="text-xs text-slate-400">Solve questions with ≥75% accuracy to unlock Strong Areas.</p>'}
+          ${m.strongTopics.length ? m.strongTopics.map(s => `<div class="flex justify-between text-xs p-2 rounded bg-emerald-500/10"><span>${escapeHtml(s.topic)}</span><span class="font-mono text-emerald-400">${s.acc}%</span></div>`).join('') : '<p class="text-xs text-slate-400">Solve questions with ≥75% accuracy to unlock Strong Areas.</p>'}
         </div>
         <div class="card-surface rounded-xl p-4 space-y-2">
           <h3 class="text-sm font-semibold text-amber-400">My Weak Areas</h3>
-          ${m.weakTopics.length ? m.weakTopics.map(w => `<div class="flex justify-between text-xs p-2 rounded bg-amber-500/10"><span>${w.topic}</span><span class="font-mono text-amber-400">${w.acc}%</span></div>`).join('') : '<p class="text-xs text-slate-400">No weak areas detected yet.</p>'}
+          ${m.weakTopics.length ? m.weakTopics.map(w => `<div class="flex justify-between text-xs p-2 rounded bg-amber-500/10"><span>${escapeHtml(w.topic)}</span><span class="font-mono text-amber-400">${w.acc}%</span></div>`).join('') : '<p class="text-xs text-slate-400">No weak areas detected yet.</p>'}
         </div>
         <div class="card-surface rounded-xl p-4 space-y-2">
           <h3 class="text-sm font-semibold text-blue-400">Bookmarked Questions (${STATE.bookmarkedQuestions.length})</h3>
@@ -2643,16 +3473,24 @@ function renderProgress(el) {
     const textColor = STATE.theme === 'light' ? '#334155' : '#94a3b8';
     const gridColor = STATE.theme === 'light' ? 'rgba(148,163,184,0.2)' : 'rgba(148,163,184,0.12)';
     const dLabels = Object.keys(m.domainStats);
-    const dVals = dLabels.map(d => m.domainStats[d].attempted ? Math.round((m.domainStats[d].correct / m.domainStats[d].attempted) * 100) : 0);
+    const dVals = dLabels.map(d => m.domainStats[d].totalSubmissions ? Math.round((m.domainStats[d].correctSubmissions / m.domainStats[d].totalSubmissions) * 100) : 0);
     CHARTS.pr1 = new Chart(document.getElementById('prog-chart-domain'), {
       type: 'bar', data: { labels: dLabels, datasets: [{ label: 'Accuracy %', data: dVals, backgroundColor: '#3b82f6', borderRadius: 6 }] },
-      options: { responsive: true, maintainAspectRatio: false, scales: { y: { max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { display: false } } }
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { display: false } } }
     });
     const tLabels = Object.keys(m.topicStats);
-    const tVals = tLabels.map(t => m.topicStats[t].attempted ? Math.round((m.topicStats[t].correct / m.topicStats[t].attempted) * 100) : 0);
+    const tComp = tLabels.map(t => m.topicStats[t].completionPct);
+    const tAcc = tLabels.map(t => m.topicStats[t].accuracyPct);
     CHARTS.pr2 = new Chart(document.getElementById('prog-chart-topic'), {
-      type: 'bar', data: { labels: tLabels, datasets: [{ label: 'Accuracy %', data: tVals, backgroundColor: '#10b981', borderRadius: 6 }] },
-      options: { responsive: true, maintainAspectRatio: false, scales: { y: { max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { display: false } } }
+      type: 'bar',
+      data: {
+        labels: tLabels,
+        datasets: [
+          { label: 'Completion %', data: tComp, backgroundColor: '#10b981', borderRadius: 5 },
+          { label: 'Accuracy %', data: tAcc, backgroundColor: '#8b5cf6', borderRadius: 5 }
+        ]
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100, ticks: { color: textColor }, grid: { color: gridColor } }, x: { ticks: { color: textColor, font: { size: 10 } }, grid: { display: false } } }, plugins: { legend: { position: 'bottom', labels: { color: textColor } } } }
     });
   }
 }
@@ -2818,14 +3656,20 @@ function downloadCheatSheet(i) {
   if (cs) downloadFile(cs.file, cs.body);
 }
 
-// ==================== PAGE 13: SETTINGS & MULTI-USER PROFILES ====================
+// ==================== PAGE 13: COMMON PLATFORM SETTINGS & MULTI-USER PROFILES ====================
 function renderSettings(el) {
   const userList = Object.values(USERS);
+  const pm = getPythonMetrics();
   el.innerHTML = `
     <div class="max-w-3xl space-y-5">
       <div class="card-surface rounded-xl p-5 space-y-4">
-        <h2 class="text-lg font-bold">Learner Profile &amp; Local Account Switcher</h2>
-        <p class="text-xs text-slate-400">Progress in KQube Learning Lab is stored locally per learner profile in your browser so multiple students never overwrite each other's scores or completed modules.</p>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-lg font-bold">Learner Profile &amp; Local Account Switcher</h2>
+            <p class="text-xs text-slate-400 mt-0.5">Common settings shared across SQL Practice, Python Practice, and the KQube Dashboard.</p>
+          </div>
+          <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-500/15 text-blue-400 border border-blue-500/30">Platform-Wide</span>
+        </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           ${userList.map(u => `
             <div class="p-3.5 rounded-xl border flex items-center justify-between ${u.id === CURRENT_USER ? 'bg-blue-600/15 border-blue-500' : 'bg-slate-900/50 border-slate-800'}">
@@ -2841,14 +3685,40 @@ function renderSettings(el) {
       </div>
 
       <div class="card-surface rounded-xl p-5 space-y-4">
+        <h3 class="text-sm font-bold">Platform Preferences &amp; Practice Modules</h3>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="text-sm font-medium">Default Starting Screen</div>
+            <div class="text-xs text-slate-400">Choose which view loads when opening KQube without a route hash.</div>
+          </div>
+          <select onchange="STATE.defaultStartPage=this.value;saveState();showToast('Default start view updated','success')" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs">
+            <option value="home" ${(STATE.defaultStartPage || 'home') === 'home' ? 'selected' : ''}>KQube Home (Recommended)</option>
+            <option value="dashboard" ${STATE.defaultStartPage === 'dashboard' ? 'selected' : ''}>Common Dashboard</option>
+            <option value="practice" ${STATE.defaultStartPage === 'practice' ? 'selected' : ''}>SQL Practice Questions</option>
+            <option value="py-learn" ${STATE.defaultStartPage === 'py-learn' ? 'selected' : ''}>Python Practice</option>
+          </select>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-800">
+          <div class="p-3 rounded-xl bg-slate-900/50 border border-slate-800 flex items-center justify-between">
+            <div><div class="text-xs font-bold">SQL Practice Engine</div><div class="text-[11px] text-slate-400">${CURRICULUM.length} modules • ${QUESTIONS.length} questions</div></div>
+            <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-semibold">Active</span>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-900/50 border border-slate-800 flex items-center justify-between">
+            <div><div class="text-xs font-bold">Python Practice Module</div><div class="text-[11px] text-slate-400">${pm.totalTopics} modules • ${pm.totalQuestions} questions</div></div>
+            <span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-semibold">${pm.hasContent ? 'Active' : 'Structure Ready'}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card-surface rounded-xl p-5 space-y-4">
         <h3 class="text-sm font-bold">Appearance &amp; Data Management</h3>
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <div><div class="text-sm font-medium">Theme Mode</div><div class="text-xs text-slate-400">Switch between Dark Navy Developer Mode and Clean Light Mode.</div></div>
+          <div><div class="text-sm font-medium">Theme Mode</div><div class="text-xs text-slate-400">Switch between Dark Navy Developer Mode and Clean Light Mode across all modules.</div></div>
           <button onclick="toggleTheme()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Current: ${STATE.theme === 'dark' ? 'Dark Mode' : 'Light Mode'}</button>
         </div>
         <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800">
-          <div><div class="text-sm font-medium">Backup Progress (JSON)</div><div class="text-xs text-slate-400">Download your complete learning, practice, and assessment record.</div></div>
-          <button onclick="downloadFile('kqube_learning_lab_progress.json', JSON.stringify(STATE, null, 2), 'application/json')" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Export Progress JSON</button>
+          <div><div class="text-sm font-medium">Backup Platform Progress (JSON)</div><div class="text-xs text-slate-400">Download your complete SQL, Python, and assessment record.</div></div>
+          <button onclick="downloadFile('kqube_platform_progress.json', JSON.stringify(STATE, null, 2), 'application/json')" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium">Export Progress JSON</button>
         </div>
         <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800">
           <div><div class="text-sm font-medium text-rose-400">Reset Learner Progress</div><div class="text-xs text-slate-400">Clears completed topics, solved questions, and assessment history for the active learner.</div></div>
@@ -2890,10 +3760,12 @@ function resetUserProgress() {
 
 // ==================== BOOTSTRAP ====================
 window.addEventListener('DOMContentLoaded', () => {
-  loadUserStore();
+  loadUserStore(true);
   applyTheme();
-  renderSidebar();
-  renderCurrentPage();
+  const initialPage = window.location.hash
+    ? parseHashRoute()
+    : (STATE.defaultStartPage && NAV_ITEMS.some(n => n.id === STATE.defaultStartPage) ? STATE.defaultStartPage : 'home');
+  navigate(initialPage, true);
   initSqlEngine();
-  setInterval(() => { STATE.secondsSpent = (STATE.secondsSpent || 0) + 10; saveState(); }, 10000);
+  setInterval(tickLearningTime, 10000);
 });
